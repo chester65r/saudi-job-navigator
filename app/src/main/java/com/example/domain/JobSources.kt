@@ -175,7 +175,7 @@ object JobNavigatorCatalog {
     fun cityName(id: String): String =
         cities.find { it.id == id }?.name ?: id
 
-    // Personal contact information belongs in the signed-in user's private profile.
+    // Personal contact details must be supplied in the signed-in user's private profile.
     val profile = UserProfile(
         name = "",
         phone = "",

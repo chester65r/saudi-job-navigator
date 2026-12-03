@@ -57,14 +57,20 @@ fun AiSettingsScreen(store: FoundrySettingsStore) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(
                         selected = provider == FoundrySettingsStore.PROVIDER_GEMINI,
-                        onClick = { provider = FoundrySettingsStore.PROVIDER_GEMINI }
+                        onClick = {
+                            provider = FoundrySettingsStore.PROVIDER_GEMINI
+                            store.selectProvider(FoundrySettingsStore.PROVIDER_GEMINI)
+                        }
                     )
                     Text("Google Gemini")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(
                         selected = provider == FoundrySettingsStore.PROVIDER_FOUNDRY,
-                        onClick = { provider = FoundrySettingsStore.PROVIDER_FOUNDRY }
+                        onClick = {
+                            provider = FoundrySettingsStore.PROVIDER_FOUNDRY
+                            store.selectProvider(FoundrySettingsStore.PROVIDER_FOUNDRY)
+                        }
                     )
                     Text("Microsoft Foundry")
                 }
@@ -112,7 +118,8 @@ fun AiSettingsScreen(store: FoundrySettingsStore) {
                 }
             },
             modifier = Modifier.fillMaxWidth(),
-            enabled = endpoint.isNotBlank() && deployment.isNotBlank()
+            enabled = provider == FoundrySettingsStore.PROVIDER_GEMINI ||
+                (FoundrySettingsStore.isSupportedEndpoint(endpoint) && deployment.isNotBlank())
         ) { Text("حفظ الإعدادات") }
 
         OutlinedButton(

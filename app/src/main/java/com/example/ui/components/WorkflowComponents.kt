@@ -161,7 +161,7 @@ fun SmartJobImportSheet(
     rawInputText: String,
     parseState: JobImportParseState,
     onRawInputChange: (String) -> Unit,
-    onParseWithGemini: () -> Unit,
+    onParseWithAi: () -> Unit,
     onSaveJob: (
         role: String,
         company: String,
@@ -262,7 +262,7 @@ fun SmartJobImportSheet(
             )
 
             Button(
-                onClick = onParseWithGemini,
+                onClick = onParseWithAi,
                 enabled = rawInputText.trim().isNotEmpty() && parseState !is JobImportParseState.Loading,
                 modifier = Modifier
                     .fillMaxWidth()

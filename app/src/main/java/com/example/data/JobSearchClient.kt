@@ -113,6 +113,8 @@ class JobSearchClient {
                 }
 
                 LiveJobFeedState.Success(listings)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 LiveJobFeedState.Error(
                     e.localizedMessage ?: "تعذر الاتصال بخدمة الوظائف الحية."

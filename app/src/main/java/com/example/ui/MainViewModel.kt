@@ -4,7 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiStreamState
-import com.example.ai.GeminiJobCoach
+import com.example.ai.JobIntelligenceRouter
 import com.example.ai.InterviewPrepState
 import com.example.ai.JobImportParseState
 import com.example.ai.JobMatchState
@@ -80,7 +80,7 @@ class MainViewModel(
     private val currentUserId: String,
     private val userDisplayName: String,
     private val userEmail: String,
-    private val aiCoach: GeminiJobCoach = GeminiJobCoach(),
+    private val jobIntelligence: JobIntelligenceRouter,
     private val jobSearchClient: JobSearchClient = JobSearchClient()
 ) : ViewModel() {
 
@@ -629,7 +629,7 @@ class MainViewModel(
         coverLetterJob = viewModelScope.launch {
             _coverLetterAiState.value = AiStreamState.Loading
             try {
-                val fullText = aiCoach.streamCoverLetter(
+                val fullText = jobIntelligence.streamCoverLetter(
                     role = role,
                     company = company,
                     userProfile = userProfile.value,
@@ -668,7 +668,7 @@ class MainViewModel(
         interviewPrepJob = viewModelScope.launch {
             _interviewPrepState.value = InterviewPrepState.Loading
             try {
-                val result = aiCoach.generateInterviewPrep(
+                val result = jobIntelligence.generateInterviewPrep(
                     role = role,
                     company = company,
                     userProfile = userProfile.value
@@ -695,7 +695,7 @@ class MainViewModel(
         coachAdviceJob = viewModelScope.launch {
             _coachAdviceState.value = AiStreamState.Loading
             try {
-                val fullText = aiCoach.streamCareerAdvice(
+                val fullText = jobIntelligence.streamCareerAdvice(
                     question = cleanQuestion,
                     userProfile = userProfile.value,
                     onStartAttempt = { _coachAdviceState.value = AiStreamState.Loading },
@@ -729,7 +729,7 @@ class MainViewModel(
         outreachJobs[appId] = viewModelScope.launch {
             _outreachAiStates.update { it + (appId to AiStreamState.Loading) }
             try {
-                val fullText = aiCoach.streamOutreachMessage(
+                val fullText = jobIntelligence.streamOutreachMessage(
                     role = app.role,
                     company = app.company,
                     source = app.source,
@@ -771,7 +771,7 @@ class MainViewModel(
             _searchRecState.value = SearchRecommendationState.Loading
             try {
                 val apps = (applicationsState.value as? UiState.Success)?.data.orEmpty()
-                val result = aiCoach.generateSearchRecommendations(
+                val result = jobIntelligence.generateSearchRecommendations(
                     userProfile = userProfile.value,
                     selectedRoles = searchConfig.value.selectedRoles,
                     selectedCityId = searchConfig.value.selectedCityId,
@@ -800,10 +800,10 @@ class MainViewModel(
         jobMatchJob = viewModelScope.launch {
             _jobMatchState.value = JobMatchState.Loading
             try {
-                val result = aiCoach.analyzeJobMatch(
+                val result = jobIntelligence.analyzeJobMatch(
                     jobDescription = cleanJd,
                     targetRole = targetRole,
-                    userProfile = userProfile.value
+                    profile = userProfile.value
                 )
                 _jobMatchState.value = JobMatchState.Success(result)
             } catch (e: TimeoutCancellationException) {
@@ -826,7 +826,7 @@ class MainViewModel(
             _pipelineCoachState.value = PipelineCoachState.Loading
             try {
                 val apps = (applicationsState.value as? UiState.Success)?.data.orEmpty()
-                val result = aiCoach.analyzePipeline(
+                val result = jobIntelligence.analyzePipeline(
                     userProfile = userProfile.value,
                     applications = apps
                 )
@@ -873,9 +873,9 @@ class MainViewModel(
         jobImportJob = viewModelScope.launch {
             _jobImportParseState.value = JobImportParseState.Loading
             try {
-                val parsed = aiCoach.parseSharedJob(
+                val parsed = jobIntelligence.parseSharedJob(
                     rawText = clean,
-                    userProfile = userProfile.value
+                    profile = userProfile.value
                 )
                 _jobImportParseState.value = JobImportParseState.Success(parsed)
             } catch (e: TimeoutCancellationException) {
@@ -1048,7 +1048,7 @@ class MainViewModel(
                         }
                     }
                     try {
-                        val letter = aiCoach.streamCoverLetter(
+                        val letter = jobIntelligence.streamCoverLetter(
                             role = app.role,
                             company = app.company.ifBlank { null },
                             userProfile = userProfile.value,

@@ -1,5 +1,6 @@
 package com.example.data
 
+import java.security.MessageDigest
 import com.example.domain.JobNavigatorCatalog
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -200,6 +201,15 @@ class FirestoreRepository(
         }
     }
 
+    private fun stableApplicationDocumentId(url: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(url.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { byte ->
+            "%02x".format(byte.toInt() and 0xff)
+        }
+        return "url_$hex"
+    }
+
     suspend fun addIfUrlNotTracked(
         role: String,
         source: String,
@@ -213,13 +223,16 @@ class FirestoreRepository(
             colPath = collectionRef.path
 
             if (cleanUrl.isNotEmpty()) {
-                val existing = collectionRef.whereEqualTo("url", cleanUrl).limit(1).get().await()
-                if (!existing.isEmpty) {
-                    return Result.success(Unit)
-                }
+                // Legacy records used random document IDs; check them before the stable-ID transaction.
+                val legacyMatch = collectionRef.whereEqualTo("url", cleanUrl).limit(1).get().await()
+                if (!legacyMatch.isEmpty) return Result.success(Unit)
             }
 
-            val docRef = collectionRef.document()
+            val docRef = if (cleanUrl.isNotEmpty()) {
+                collectionRef.document(stableApplicationDocumentId(cleanUrl))
+            } else {
+                collectionRef.document()
+            }
             val payload = mapOf(
                 "userId" to uid,
                 "role" to role.trim().ifBlank { "Sales Specialist" }.take(120),
@@ -233,7 +246,16 @@ class FirestoreRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
+
+            db.runTransaction { transaction ->
+                val existing = transaction.get(docRef)
+                if (existing.exists()) {
+                    false
+                } else {
+                    transaction.set(docRef, payload)
+                    true
+                }
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -275,7 +297,24 @@ class FirestoreRepository(
         return try {
             val uid = requireUserId()
             val collectionRef = db.collection("users").document(uid).collection("applications")
-            val docRef = collectionRef.document()
+            colPath = collectionRef.path
+            val cleanUrl = url.trim().take(1000)
+
+            if (cleanUrl.isNotEmpty()) {
+                // Detect records created before deterministic URL IDs were introduced.
+                val legacyMatch = collectionRef.whereEqualTo("url", cleanUrl).limit(1).get().await()
+                if (!legacyMatch.isEmpty) {
+                    return Result.failure(
+                        IllegalStateException("This job listing is already in your application tracker.")
+                    )
+                }
+            }
+
+            val docRef = if (cleanUrl.isNotEmpty()) {
+                collectionRef.document(stableApplicationDocumentId(cleanUrl))
+            } else {
+                collectionRef.document()
+            }
             colPath = docRef.path
 
             val payload = mapOf(
@@ -283,7 +322,7 @@ class FirestoreRepository(
                 "role" to role.trim().ifBlank { "Sales Specialist" }.take(120),
                 "source" to source.trim().ifBlank { "استيراد ذكي" }.take(80),
                 "company" to company.trim().take(120),
-                "url" to url.trim().take(1000),
+                "url" to cleanUrl,
                 "email" to email.trim().take(200),
                 "phone" to phone.trim().take(60),
                 "status" to initialStatus.key,
@@ -291,8 +330,24 @@ class FirestoreRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
-            Result.success(docRef.id)
+
+            val inserted = db.runTransaction { transaction ->
+                val existing = transaction.get(docRef)
+                if (existing.exists()) {
+                    false
+                } else {
+                    transaction.set(docRef, payload)
+                    true
+                }
+            }.await()
+
+            if (!inserted) {
+                Result.failure(
+                    IllegalStateException("This job listing is already in your application tracker.")
+                )
+            } else {
+                Result.success(docRef.id)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

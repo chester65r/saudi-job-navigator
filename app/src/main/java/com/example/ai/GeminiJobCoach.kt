@@ -52,11 +52,11 @@ internal fun appendVerifiedContactSignature(draft: String, userProfile: UserProf
         userProfile.phone.trim(),
         userProfile.email.trim(),
         userProfile.linkedin.trim()
-    ).filter { it.isNotBlank() }
+    ).filter { it.isNotBlank() && !draft.contains(it, ignoreCase = true) }
     if (contactLines.isEmpty()) return draft.trim()
 
     val signOff = when (userProfile.recommendationLang) {
-        RecommendationLanguage.ARABIC -> "مع خالص التحية"
+        RecommendationLanguage.ARABIC,
         RecommendationLanguage.BILINGUAL -> "مع خالص التحية"
         RecommendationLanguage.ENGLISH -> "Best regards"
     }
@@ -427,7 +427,7 @@ class GeminiJobCoach {
             if (!tailoredInsights.isNullOrBlank()) {
                 appendLine("Emphasize these validated match angles & keywords: $tailoredInsights")
             }
-            appendLine("Keep it crisp and ready to paste. Do not include phone, email, or LinkedIn contact fields; the app adds the verified signature locally.")
+            appendLine("Keep it crisp and ready to paste. Do not include phone, email, or LinkedIn contact fields; the app appends the verified signature locally.")
         }
 
         val draft = streamTextWithFallback(prompt, onStartAttempt, onAccumulatedText)

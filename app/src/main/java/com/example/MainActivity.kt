@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.WorkHistory
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WorkHistory
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -66,6 +68,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
+import com.example.ai.FoundryJobCoach
+import com.example.ai.FoundrySettingsStore
+import com.example.ai.GeminiJobCoach
+import com.example.ai.JobIntelligenceRouter
 import com.example.auth.authStateFlow
 import com.example.auth.signOut
 import com.example.data.FirestoreRepository
@@ -76,6 +82,7 @@ import com.example.ui.UiState
 import com.example.ui.components.BatchApplyQueueSheet
 import com.example.ui.components.PortalReturnDialog
 import com.example.ui.components.SmartJobImportSheet
+import com.example.ui.screens.AiSettingsScreen
 import com.example.ui.screens.ApplicationsScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ProfileScreen
@@ -93,6 +100,7 @@ private const val ROUTE_START = "start"
 private const val ROUTE_RESULTS = "results"
 private const val ROUTE_APPLICATIONS = "applications"
 private const val ROUTE_PROFILE = "profile"
+private const val ROUTE_AI_SETTINGS = "ai_settings"
 
 private data class NavTab(
     val route: String,
@@ -123,6 +131,13 @@ private val NAV_TABS = listOf(
         selectedIcon = Icons.Filled.Person,
         unselectedIcon = Icons.Outlined.Person,
         testTag = "nav_tab_profile"
+    ),
+    NavTab(
+        route = ROUTE_AI_SETTINGS,
+        labelRes = R.string.nav_ai_settings,
+        selectedIcon = Icons.Filled.Settings,
+        unselectedIcon = Icons.Outlined.Settings,
+        testTag = "nav_tab_ai_settings"
     )
 )
 
@@ -189,11 +204,17 @@ private fun AppContent(
                         }
                         val databaseId = app.getString(R.string.firestore_database_id)
                         val db = FirebaseFirestore.getInstance(databaseId)
+                        val aiSettings = FoundrySettingsStore(app)
                         MainViewModel(
                             repository = FirestoreRepository(db),
                             currentUserId = uid,
                             userDisplayName = user.displayName.orEmpty(),
-                            userEmail = user.email.orEmpty()
+                            userEmail = user.email.orEmpty(),
+                            jobIntelligence = JobIntelligenceRouter(
+                                GeminiJobCoach(),
+                                FoundryJobCoach(aiSettings),
+                                aiSettings
+                            )
                         )
                     }
                 }
@@ -469,6 +490,11 @@ private fun WazifatiApp(
                             )
                         }
 
+                        composable(ROUTE_AI_SETTINGS) {
+                            val store = remember(context) { FoundrySettingsStore(context) }
+                            AiSettingsScreen(store = store)
+                        }
+
                         composable(ROUTE_PROFILE) {
                             ProfileScreen(
                                 userProfile = userProfile,
@@ -513,7 +539,7 @@ private fun WazifatiApp(
                 rawInputText = importInputText,
                 parseState = jobImportParseState,
                 onRawInputChange = viewModel::updateImportInputText,
-                onParseWithGemini = { viewModel.parseImportText() },
+                onParseWithAi = { viewModel.parseImportText() },
                 onSaveJob = { role, company, email, phone, url, notes, addToQueue ->
                     viewModel.saveImportedJob(role, company, email, phone, url, notes, addToQueue)
                 },

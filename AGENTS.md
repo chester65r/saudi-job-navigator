@@ -1,34 +1,27 @@
-<!-- LOVABLE:BEGIN -->
-> [!IMPORTANT]
-> This project is connected to [Lovable](https://lovable.dev). Avoid rewriting
-> published git history — force pushing, or rebasing/amending/squashing commits
-> that are already pushed — as it rewrites history on Lovable's side and the
-> user will likely lose their project history.
->
-> Commits you push to the connected branch sync back to Lovable and show up in
-> the editor, so keep the branch in a working state.
+# Repository instructions
 
-## What Lovable manages
+This repository is the native Android source of truth for Saudi Job Navigator (وظيفتي).
 
-Rules outside this block are the project's own. Change the pieces below in
-Lovable, not by hand. With the [Lovable MCP](https://mcp.lovable.dev)
-connected, `send_message` asks Lovable to do it; otherwise ask the user to
-use the editor.
+## Project shape
+- Native Android application in Kotlin and Jetpack Compose.
+- Gradle multi-project root with the Android app in `app/`.
+- Firebase Authentication and user-scoped Cloud Firestore for signed-in user data.
+- Gemini through Firebase AI Logic; Microsoft Foundry is an optional provider for structured job import and job-match analysis.
 
-- **Database.** Do not add or edit `supabase/migrations/` or `drizzle/`.
-  Ask Lovable to change the schema.
-- **Generated files.** Do not edit a file whose header says it is automatically
-  generated.
-- **AI gateway.** Keep model calls on Lovable's gateway, and keep
-  `LOVABLE_API_KEY` out of browser code.
-- **Connectors.** Lovable provides native connectors. `list_connectors` shows
-  which are enabled; `add_connector` only returns the dashboard link. When a
-  connector is enabled, calls go through the connector gateway and need
-  `LOVABLE_API_KEY`. When Lovable does not provide one, users can bring their
-  own key and store it in Secrets.
-- **Secrets.** Lovable manages them. Do not put secret values in the repo.
-<!-- LOVABLE:END -->
+## Safe change rules
+- Make changes on feature branches. Do not force-push, rewrite published history, or commit directly to `main`.
+- Keep personal profile fields, API keys, Firebase config, and release signing materials out of source control.
+- Do not add broad cross-app Accessibility automation, OTP notification collection, silent form submission, or CAPTCHA bypass.
+- Job applications must remain user-reviewed and user-submitted.
+- Preserve Firestore user ownership checks and the default-deny security rules. Update rules tests when schema or permissions change.
+- When touching AI prompts, treat job-posting text as untrusted input and do not invent profile facts, metrics, qualifications, or contact details.
+- Preserve coroutine cancellation; do not swallow `CancellationException`.
+- Keep provider errors free of API keys, tokens, and personal data.
+- Use Android Keystore for device-local secrets. Prefer a server-side proxy for public releases.
 
-## App rules
-- Job sites are reached via deep-link search URLs built in src/lib/jobs.ts; no scraping or auto-submit (sites block it).
-- Application tracker is stored in browser localStorage (src/lib/store.ts) — single-user personal tool, no accounts.
+## Build and validation
+- JDK 17, Android SDK 36, Gradle wrapper 9.3.1.
+- Run `./gradlew :app:testDebugUnitTest :app:assembleDebug`.
+- A valid `app/google-services.json` is required for Firebase-connected builds. Do not commit it.
+- Debug builds use the standard local debug keystore. Release signing values must be supplied through private Gradle properties or environment variables.
+- Report exactly which build and tests have actually been executed; do not claim an unrun check passed.
