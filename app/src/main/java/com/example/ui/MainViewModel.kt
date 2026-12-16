@@ -530,7 +530,8 @@ class MainViewModel(
                 .associateBy { it.url.trim() }
 
             val remainingSlots = (10 - _batchQueue.value.size).coerceAtLeast(0)
-            for ((role, sourceName, url) in tasks.take(remainingSlots.coerceAtLeast(1))) {
+            if (remainingSlots == 0) return@launch
+            for ((role, sourceName, url) in tasks.take(remainingSlots)) {
                 if (_batchQueue.value.size >= 10) break
                 val trimmedUrl = url.trim()
                 val existing = existingByUrl[trimmedUrl]
