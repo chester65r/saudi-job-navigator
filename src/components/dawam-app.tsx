@@ -21,6 +21,10 @@ import {
   evaluateJobWithChimera,
   type ChimeraEvaluationResult,
 } from "@/lib/chimera-client";
+import {
+  saveCareerEvaluationFn,
+  syncCareerApplicationFn,
+} from "@/lib/career-server";
 import { fetchLiveJobs, readListing, type LiveJob } from "@/lib/live-jobs";
 import {
   emptySteps,
@@ -655,6 +659,17 @@ function Desk({
       patch.status = "contacted";
     }
     updateApplication(app.id, patch);
+    void syncCareerApplicationFn({
+      data: {
+        id: app.id,
+        company: app.company,
+        role: app.role,
+        city: profile.city,
+        url: app.url,
+        status: patch.status ?? app.status,
+        steps,
+      },
+    }).catch(() => {});
   }
 
   async function copy() {
@@ -763,6 +778,18 @@ function Desk({
     }
     setEligibility(result.data);
     onNotice(`Eligibility: ${result.data.decision}`);
+    void saveCareerEvaluationFn({
+      data: {
+        application_id: app.id,
+        company: app.company || "Unspecified",
+        role: app.role,
+        location: profile.city ? `${cityName(profile.city)}, Saudi Arabia` : "Saudi Arabia",
+        decision: result.data.decision,
+        reasons: result.data.reasons,
+        expected_salary_sar: result.data.expected_salary_sar,
+        request_id: result.data.request_id,
+      },
+    }).catch(() => {});
   }
 
   return (
