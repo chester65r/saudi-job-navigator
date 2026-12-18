@@ -46,4 +46,12 @@ local.properties
 *.iml
 .idea/
 app/google-services.json
-.env
+
+# Grok / TanStack / Vercel workspace ignores
+.tanstack/
+.vercel/
+.grok/
+.project_id
+.github_repo
+.env.*
+node_modules/

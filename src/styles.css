@@ -1,0 +1,113 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: "Barlow", "DIN Alternate", "DIN", "Helvetica Neue", Arial, sans-serif;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+  --color-gold: var(--gold);
+  --color-on-gold: var(--on-gold);
+  --color-danger: var(--danger);
+  --color-border: var(--border);
+  --radius-card: 0px;
+}
+
+:root,
+[data-theme="dark"] {
+  --bg: #000000;
+  --surface: #121212;
+  --surface-2: #1a1a1a;
+  --fg: #f0f0fa;
+  --muted: #9a9aa2;
+  --primary: #f0f0fa;
+  --on-primary: #000000;
+  --gold: #3860be;
+  --on-gold: #f0f0fa;
+  --danger: #e07068;
+  --border: #262626;
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg: #fafafa;
+  --surface: #ffffff;
+  --surface-2: #f0f0f0;
+  --fg: #000000;
+  --muted: #555555;
+  --primary: #000000;
+  --on-primary: #fafafa;
+  --gold: #3860be;
+  --on-gold: #fafafa;
+  --danger: #b42318;
+  --border: #d8d8d8;
+  color-scheme: light;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  html,
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    min-height: 100%;
+    font-feature-settings: "tnum" 1;
+  }
+
+  .plain-input::placeholder {
+    color: var(--muted);
+  }
+
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+}
+
+.kicker {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.menu {
+  appearance: none;
+  width: 100%;
+  min-height: 3rem;
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--fg) 50%),
+    linear-gradient(135deg, var(--fg) 50%, transparent 50%);
+  background-position:
+    calc(100% - 1.15rem) 50%,
+    calc(100% - 0.8rem) 50%;
+  background-size: 0.35rem 0.35rem, 0.35rem 0.35rem;
+  background-repeat: no-repeat;
+  color: var(--fg);
+  padding: 0 2.2rem 0 0.85rem;
+  font-size: 1rem;
+}
+
+.nav-safe {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

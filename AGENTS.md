@@ -25,3 +25,17 @@ This repository is the native Android source of truth for Saudi Job Navigator (Ù
 - A valid `app/google-services.json` is required for Firebase-connected builds. Do not commit it.
 - Debug builds use the standard local debug keystore. Release signing values must be supplied through private Gradle properties or environment variables.
 - Report exactly which build and tests have actually been executed; do not claim an unrun check passed.
+
+## Web application (TanStack Start)
+- **Stack**: React 19, TanStack Start / Router / Query / Table, Tailwind CSS v4, Radix UI, Zustand, Zod, Kysely + PostgreSQL (`pg` / `@electric-sql/pglite`), Better Auth, Nitro / Vite, targeting Vercel (`vercel.json`).
+- **Structure**:
+  - `src/router.tsx`: named `export function getRouter()` with `defaultErrorComponent: AppErrorComponent` and `rewrite: previewPathRewrite()`.
+  - `src/routes/__root.tsx`: document shell keeping `<AuthProvider>` and `<PreviewHostBridge />`; do not add `og:*` or `twitter:card` meta tags here (injected by `grokPwaPlugin()` / `server/middleware/grok-pwa.ts`).
+  - `src/routes/` for app pages/routes (do not add `src/routes/auth/popup.tsx`, which is served by the Vite plugin).
+  - `server/`, `public/__grok/`, `scripts/grok-pwa-*`, and `src/lib/` contain platform/PWA/DB/auth helpers; preserve their contracts when editing.
+  - `migrations/` contains SQL migrations run via `npm run db:migrate`.
+- **Web commands & env**:
+  - Run `npm run dev` (via `scripts/with-app-env.mjs`, binds `0.0.0.0:8080`), `npm run build`, `npm run typecheck`, `npm run lint`, and `npm run test`.
+  - Do not commit `.env` or `.env.*` files; runtime `DATABASE_URL`, auth credentials, and `XAI_API_KEY` are supplied via environment variables.
+  - Avoid runtime filesystem writes or dev-only dependencies in production server code (Vercel deployment target).
+
