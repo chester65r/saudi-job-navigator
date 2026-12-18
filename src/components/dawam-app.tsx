@@ -17,6 +17,10 @@ import {
 } from "@/lib/catalog";
 import { prepareApplication, prepareQueue, type AssistPack, type QueuePack } from "@/lib/assist";
 import { holdFollowUp, saveGmailDraft } from "@/lib/connectors";
+import {
+  evaluateJobWithChimera,
+  type ChimeraEvaluationResult,
+} from "@/lib/chimera-client";
 import { fetchLiveJobs, readListing, type LiveJob } from "@/lib/live-jobs";
 import {
   emptySteps,
@@ -603,6 +607,8 @@ function Desk({
   const [assist, setAssist] = useState<AssistPack | null>(null);
   const [pending, setPending] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [checkingEligibility, setCheckingEligibility] = useState(false);
+  const [eligibility, setEligibility] = useState<ChimeraEvaluationResult | null>(null);
   const [page, setPage] = useState("");
   const [pageNote, setPageNote] = useState("Reading the listing");
   const letterProfile = {
@@ -738,6 +744,27 @@ function Desk({
     onNotice(result.pack.ask.length ? "Answer the new questions once" : "Filled. You only press Send.");
   }
 
+  async function checkEligibility() {
+    if (checkingEligibility) return;
+    setCheckingEligibility(true);
+    const result = await evaluateJobWithChimera({
+      data: {
+        company_name: app.company || "Unspecified",
+        role_title: app.role,
+        location: profile.city ? `${cityName(profile.city)}, Saudi Arabia` : "Saudi Arabia",
+        job_description: page || undefined,
+        job_url: app.url || undefined,
+      },
+    });
+    setCheckingEligibility(false);
+    if (!result.ok) {
+      onNotice(result.error);
+      return;
+    }
+    setEligibility(result.data);
+    onNotice(`Eligibility: ${result.data.decision}`);
+  }
+
   return (
     <div className="fixed inset-0 z-30 mx-auto flex w-full max-w-xl flex-col bg-bg">
       <div className="flex items-center gap-3 border-b border-border px-3 py-3">
@@ -770,11 +797,36 @@ function Desk({
             />
           ))}
         </div>
-        <div className="flex items-baseline justify-between">
+        <div className="flex items-baseline justify-between gap-4">
           <button type="button" className="kicker text-muted" onClick={() => void allowAssist()} disabled={busy}>
             {busy ? "Filling" : "AI"}
           </button>
+          <button
+            type="button"
+            className="kicker text-muted"
+            onClick={() => void checkEligibility()}
+            disabled={checkingEligibility}
+          >
+            {checkingEligibility ? "Checking" : "Eligibility"}
+          </button>
         </div>
+        {eligibility && (
+          <div className="mt-3 border border-border bg-surface p-3 text-sm">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="kicker text-gold">Decision: {eligibility.decision}</span>
+              {eligibility.expected_salary_sar !== null && (
+                <span className="text-xs text-muted">{eligibility.expected_salary_sar} SAR</span>
+              )}
+            </div>
+            {eligibility.reasons.length > 0 && (
+              <ul className="mt-1 list-disc pl-4 text-xs text-muted">
+                {eligibility.reasons.map((reason) => (
+                  <li key={reason}>{reason}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         <dl className="mt-3 text-sm">
           <Filled label="Name" value={profile.name} />
           <Filled label="Phone" value={profile.phone} />

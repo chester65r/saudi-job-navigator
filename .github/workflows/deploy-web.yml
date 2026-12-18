@@ -1,0 +1,55 @@
+name: Deploy Web to Cloud Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      region:
+        description: "Cloud Run region"
+        required: false
+        default: "us-east1"
+      service:
+        description: "Cloud Run service name"
+        required: false
+        default: "saudi-job-navigator"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push container image
+        env:
+          REGION: ${{ inputs.region }}
+          SERVICE: ${{ inputs.service }}
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud builds submit --project="${PROJECT_ID}" --tag="gcr.io/${PROJECT_ID}/${SERVICE}:${GITHUB_SHA}" .
+
+      - name: Deploy to Cloud Run
+        env:
+          REGION: ${{ inputs.region }}
+          SERVICE: ${{ inputs.service }}
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud run deploy "${SERVICE}" \
+            --project="${PROJECT_ID}" \
+            --region="${REGION}" \
+            --image="gcr.io/${PROJECT_ID}/${SERVICE}:${GITHUB_SHA}" \
+            --platform=managed \
+            --port=8080 \
+            --allow-unauthenticated
