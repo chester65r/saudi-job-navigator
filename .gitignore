@@ -55,3 +55,4 @@ app/google-services.json
 .github_repo
 .env.*
 node_modules/
+!.env.example
