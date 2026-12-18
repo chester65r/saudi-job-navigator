@@ -596,10 +596,9 @@ function Desk({
 }) {
   const profile = useJobStore((state) => state.profile);
   const updateApplication = useJobStore((state) => state.updateApplication);
-  const removeApplication = useJobStore((state) => state.removeApplication);
   const learned = useJobStore((state) => state.learned);
   const rememberAnswer = useJobStore((state) => state.rememberAnswer);
-  const [kind, setKind] = useState<"cover" | "follow">("cover");
+  const [kind] = useState<"cover" | "follow">("cover");
   const [action, setAction] = useState("gmail-draft");
   const [assist, setAssist] = useState<AssistPack | null>(null);
   const [pending, setPending] = useState<Record<string, string>>({});
