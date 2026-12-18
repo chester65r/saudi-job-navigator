@@ -27,6 +27,7 @@ import {
 } from "@/lib/ai-analyzer-server";
 import type { JobAnalysis, PipelineAnalysis } from "@/lib/ai-analyzer";
 import {
+  loadCareerApplicationsFn,
   saveCareerEvaluationFn,
   syncCareerApplicationFn,
 } from "@/lib/career-server";
@@ -54,6 +55,7 @@ const field =
 
 export function DawamApp() {
   const hydrate = useJobStore((state) => state.hydrate);
+  const mergeRemoteApplications = useJobStore((state) => state.mergeRemoteApplications);
   const theme = useJobStore((state) => state.theme);
   const setTheme = useJobStore((state) => state.setTheme);
   const applications = useJobStore((state) => state.applications);
@@ -66,7 +68,14 @@ export function DawamApp() {
 
   useEffect(() => {
     hydrate();
-  }, [hydrate]);
+    void loadCareerApplicationsFn()
+      .then((rows) => {
+        if (Array.isArray(rows) && rows.length > 0) {
+          mergeRemoteApplications(rows);
+        }
+      })
+      .catch(() => {});
+  }, [hydrate, mergeRemoteApplications]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;

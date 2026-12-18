@@ -138,6 +138,18 @@ type State = Persisted & {
   addApplication: (draft: Draft) => "added" | "duplicate";
   updateApplication: (id: string, patch: Partial<Omit<JobApplication, "id" | "createdAt">>) => void;
   removeApplication: (id: string) => void;
+  mergeRemoteApplications: (
+    remote: Array<{
+      id: string;
+      company: string;
+      role: string;
+      url: string;
+      status: string;
+      steps: Record<string, boolean>;
+      created_at?: string;
+      updated_at?: string;
+    }>,
+  ) => void;
 };
 
 function snapshot(state: State): Persisted {
@@ -338,6 +350,46 @@ export const useJobStore = create<State>((set, get) => ({
   },
   removeApplication: (id) => {
     set((state) => ({ applications: state.applications.filter((app) => app.id !== id) }));
+    save(get());
+  },
+  mergeRemoteApplications: (remote) => {
+    if (!Array.isArray(remote) || remote.length === 0) return;
+    set((state) => {
+      const next = [...state.applications];
+      for (const item of remote) {
+        const remoteUpdated = item.updated_at ? Date.parse(item.updated_at) : 0;
+        const remoteCreated = item.created_at ? Date.parse(item.created_at) : remoteUpdated || Date.now();
+        const idx = next.findIndex((app) => app.id === item.id || (item.url && app.url === item.url));
+        const mergedSteps: ApplySteps = { ...emptySteps(), ...(item.steps as Partial<ApplySteps>) };
+        const status = (item.status as AppStatus) || "opened";
+        if (idx === -1) {
+          next.push({
+            id: item.id,
+            role: item.role,
+            source: "Synced",
+            company: item.company,
+            url: item.url,
+            email: "",
+            phone: "",
+            status,
+            notes: "",
+            posted: "",
+            steps: mergedSteps,
+            createdAt: Number.isFinite(remoteCreated) ? remoteCreated : Date.now(),
+            updatedAt: Number.isFinite(remoteUpdated) ? remoteUpdated : Date.now(),
+          });
+        } else if (Number.isFinite(remoteUpdated) && remoteUpdated > next[idx].updatedAt) {
+          next[idx] = {
+            ...next[idx],
+            status,
+            steps: mergedSteps,
+            updatedAt: remoteUpdated,
+          };
+        }
+      }
+      next.sort((a, b) => b.updatedAt - a.updatedAt);
+      return { applications: next };
+    });
     save(get());
   },
 }));
