@@ -22,6 +22,11 @@ import {
   type ChimeraEvaluationResult,
 } from "@/lib/chimera-client";
 import {
+  analyzeJobServerFn,
+  analyzePipelineServerFn,
+} from "@/lib/ai-analyzer-server";
+import type { JobAnalysis, PipelineAnalysis } from "@/lib/ai-analyzer";
+import {
   saveCareerEvaluationFn,
   syncCareerApplicationFn,
 } from "@/lib/career-server";
@@ -540,13 +545,69 @@ function LiveRow({ job, onOpen }: { job: LiveJob; onOpen: (id: string) => void }
 
 function PipelineScreen({ onOpen }: { onOpen: (id: string) => void }) {
   const applications = useJobStore((state) => state.applications);
+  const profile = useJobStore((state) => state.profile);
   const [filter, setFilter] = useState<AppStatus | "all">("all");
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analysis, setAnalysis] = useState<PipelineAnalysis | null>(null);
   const visible = applications.filter((app) => filter === "all" || app.status === filter);
+
+  async function runPipelineAnalysis() {
+    if (analyzing) return;
+    setAnalyzing(true);
+    try {
+      const result = await analyzePipelineServerFn({
+        data: {
+          city: cityName(profile.city),
+          cvSummary: profile.cvSummary,
+          dailyGoalTarget: profile.dailyGoalTarget,
+          applications: applications.map((app) => ({
+            role: app.role,
+            company: app.company,
+            status: app.status,
+            stepsDone: Object.values(app.steps).filter(Boolean).length,
+            updatedAt: app.updatedAt,
+          })),
+        },
+      });
+      setAnalysis(result);
+    } finally {
+      setAnalyzing(false);
+    }
+  }
 
   return (
     <div>
-      <h2 className="text-5xl font-medium tracking-tight">Track</h2>
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="text-5xl font-medium tracking-tight">Track</h2>
+        <button
+          type="button"
+          className="kicker text-muted"
+          onClick={() => void runPipelineAnalysis()}
+          disabled={analyzing}
+        >
+          {analyzing ? "Analyzing" : "Analyze AI"}
+        </button>
+      </div>
       <p className="mt-2 text-sm text-muted">Applications you opened. Sending still happens on the official post.</p>
+      {analysis && (
+        <div className="mt-4 border border-gold bg-surface p-4 text-sm">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="kicker text-gold">Pipeline Health: {analysis.healthScore}/100</span>
+            <span className="text-xs text-muted">{analysis.provider}</span>
+          </div>
+          <p className="mt-2">{analysis.summary}</p>
+          {analysis.bottlenecks.length > 0 && (
+            <ul className="mt-2 list-disc pl-4 text-xs text-muted">
+              {analysis.bottlenecks.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          )}
+          {analysis.priorities.length > 0 && (
+            <p className="mt-2 text-xs text-fg">Next: {analysis.priorities.join(" · ")}</p>
+          )}
+        </div>
+      )}
       <div className="mt-6">
         <Menu label="Status" value={filter} onChange={(value) => setFilter(value as AppStatus | "all")}>
           <option value="all">All</option>
@@ -613,6 +674,8 @@ function Desk({
   const [busy, setBusy] = useState(false);
   const [checkingEligibility, setCheckingEligibility] = useState(false);
   const [eligibility, setEligibility] = useState<ChimeraEvaluationResult | null>(null);
+  const [analyzingFit, setAnalyzingFit] = useState(false);
+  const [fitAnalysis, setFitAnalysis] = useState<JobAnalysis | null>(null);
   const [page, setPage] = useState("");
   const [pageNote, setPageNote] = useState("Reading the listing");
   const letterProfile = {
@@ -792,6 +855,27 @@ function Desk({
     }).catch(() => {});
   }
 
+  async function runFitAnalysis() {
+    if (analyzingFit) return;
+    setAnalyzingFit(true);
+    try {
+      const result = await analyzeJobServerFn({
+        data: {
+          role: app.role,
+          company: app.company,
+          city: cityName(profile.city),
+          jobDescription: page || undefined,
+          cvSummary: profile.cvSummary,
+          knownAnswers: learned,
+        },
+      });
+      setFitAnalysis(result);
+      onNotice(`Fit: ${result.fitScore}/100`);
+    } finally {
+      setAnalyzingFit(false);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-30 mx-auto flex w-full max-w-xl flex-col bg-bg">
       <div className="flex items-center gap-3 border-b border-border px-3 py-3">
@@ -828,15 +912,49 @@ function Desk({
           <button type="button" className="kicker text-muted" onClick={() => void allowAssist()} disabled={busy}>
             {busy ? "Filling" : "AI"}
           </button>
-          <button
-            type="button"
-            className="kicker text-muted"
-            onClick={() => void checkEligibility()}
-            disabled={checkingEligibility}
-          >
-            {checkingEligibility ? "Checking" : "Eligibility"}
-          </button>
+          <div className="flex items-baseline gap-4">
+            <button
+              type="button"
+              className="kicker text-muted"
+              onClick={() => void runFitAnalysis()}
+              disabled={analyzingFit}
+            >
+              {analyzingFit ? "Analyzing" : "Analyze fit"}
+            </button>
+            <button
+              type="button"
+              className="kicker text-muted"
+              onClick={() => void checkEligibility()}
+              disabled={checkingEligibility}
+            >
+              {checkingEligibility ? "Checking" : "Eligibility"}
+            </button>
+          </div>
         </div>
+        {fitAnalysis && (
+          <div className="mt-3 border border-gold bg-surface p-3 text-sm">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="kicker text-gold">Fit: {fitAnalysis.fitScore}/100</span>
+              <span className="text-xs text-muted">{fitAnalysis.provider}</span>
+            </div>
+            <p className="mt-1 text-xs">{fitAnalysis.summary}</p>
+            {fitAnalysis.strengths.length > 0 && (
+              <ul className="mt-1 list-disc pl-4 text-xs text-muted">
+                {fitAnalysis.strengths.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            )}
+            {fitAnalysis.gaps.length > 0 && (
+              <ul className="mt-1 list-disc pl-4 text-xs text-muted">
+                {fitAnalysis.gaps.map((item) => (
+                  <li key={item}>Gap: {item}</li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-1 text-xs text-fg">{fitAnalysis.nextAction}</p>
+          </div>
+        )}
         {eligibility && (
           <div className="mt-3 border border-border bg-surface p-3 text-sm">
             <div className="flex items-baseline justify-between gap-2">
