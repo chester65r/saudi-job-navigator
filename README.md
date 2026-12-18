@@ -56,7 +56,15 @@ Debug builds use Gradle's standard local debug signing configuration. Release bu
 
 Do not commit a keystore or its passwords. Without release signing values, the release APK is unsigned and is not ready for installation.
 
-### Career Operations evaluation (experimental, not wired into app UI)
+### Web Application (Dawam / TanStack Start)
+
+- **Frontend & Server:** React 19, TanStack Start, Vite, Tailwind CSS (`src/components/dawam-app.tsx`).
+- **Database & Auth:** PostgreSQL (via `DATABASE_URL`) or embedded PGlite in local dev, with Better Auth (`src/lib/auth/server.ts`, supporting Grok broker OAuth or standalone `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`) and migrations in `migrations/`.
+- **Internal AI Analysis:** `src/lib/ai-analyzer.ts` and `src/lib/assist.ts` support Google Gemini (`GEMINI_API_KEY`), xAI (`XAI_API_KEY`), and deterministic local job/pipeline analysis when no external key is set.
+- **Career-Ops Integration:** `src/lib/chimera-client.ts` connects the web UI to `chimera_api.py` (`CHIMERA_API_URL`, `CHIMERA_API_TOKEN`) and persists applications/evaluations via `src/lib/career-server.ts`.
+- **Commands:** `npm run dev`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, or build standalone via `Dockerfile`.
+
+### Career Operations evaluation (`chimera_api.py` / `career_ops_engine.py`)
 
 The Python Career Operations Engine and local ingestion pipeline are deterministic screening and record-keeping components; they do not submit applications or contact employers. `PATH_A_AUTO` means eligibility checks passed only. Every external action still requires explicit user approval and a separate confirmation record.
 

@@ -10,6 +10,53 @@ function clip(value: unknown, max: number) {
   return String(value ?? "").trim().slice(0, max);
 }
 
+async function callAssistLlm(prompt: string, maxTokens: number): Promise<string | null> {
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  if (geminiKey) {
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: "application/json", maxOutputTokens: maxTokens },
+          }),
+        },
+      );
+      if (response.ok) {
+        const body = (await response.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text = body.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+        if (text) return text;
+      }
+    } catch {
+      // Fall through to xAI
+    }
+  }
+
+  const apiKey = process.env.XAI_API_KEY?.trim();
+  if (!apiKey) return null;
+
+  const response = await fetch("https://api.x.ai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: "grok-4.5",
+      max_tokens: maxTokens,
+      messages: [{ role: "user", content: prompt }],
+    }),
+  });
+  if (!response.ok) return null;
+  const payload = (await response.json()) as { choices?: { message?: { content?: string } }[] };
+  return payload.choices?.[0]?.message?.content ?? null;
+}
+
 export const prepareApplication = createServerFn({ method: "POST" })
   .validator(
     (input: {
@@ -31,27 +78,16 @@ export const prepareApplication = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }): Promise<{ ok: true; pack: AssistPack } | { ok: false; error: string }> => {
     if (!data.role) return { ok: false, error: "Add a role first" };
-    const apiKey = process.env.XAI_API_KEY;
-    if (!apiKey) return { ok: false, error: "Assist is unavailable" };
+    if (!process.env.GEMINI_API_KEY?.trim() && !process.env.XAI_API_KEY?.trim()) {
+      return { ok: false, error: "Assist is unavailable" };
+    }
 
     const known = data.known
       .filter((item) => item.question && item.answer)
       .map((item) => `Q: ${item.question}\nA: ${item.answer}`)
       .join("\n");
 
-    const response = await fetch("https://api.x.ai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: "grok-4.5",
-        max_tokens: 700,
-        messages: [
-          {
-            role: "user",
-            content: `Prepare one Saudi job application. Do not claim the application was submitted.
+    const prompt = `Prepare one Saudi job application. Do not claim the application was submitted.
 Candidate: ${data.name || "the candidate"}
 Role: ${data.role}
 Company: ${data.company || "unknown"}
@@ -62,15 +98,10 @@ Return JSON only: {"letter":"","answers":[{"question":"","answer":""}],"ask":[""
 letter is under 140 words and uses only facts from the summary.
 answers reuses known answers that fit this role, maximum 4.
 ask is questions you cannot answer, maximum 2, or [].
-Never invent numbers, employers, or years.`,
-          },
-        ],
-      }),
-    });
+Never invent numbers, employers, or years.`;
 
-    if (!response.ok) return { ok: false, error: "Could not prepare this application" };
-    const payload = (await response.json()) as { choices?: { message?: { content?: string } }[] };
-    const text = payload.choices?.[0]?.message?.content ?? "";
+    const text = await callAssistLlm(prompt, 700);
+    if (!text) return { ok: false, error: "Could not prepare this application" };
     const match = text.match(/\{[\s\S]*\}/);
     if (!match) return { ok: false, error: "No draft came back" };
 
@@ -122,23 +153,15 @@ export const prepareQueue = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }): Promise<{ ok: true; packs: QueuePack[]; ask: string[] } | { ok: false; error: string }> => {
     if (!data.jobs.length) return { ok: false, error: "Update ads first" };
-    const apiKey = process.env.XAI_API_KEY;
-    if (!apiKey) return { ok: false, error: "Assist is unavailable" };
+    if (!process.env.GEMINI_API_KEY?.trim() && !process.env.XAI_API_KEY?.trim()) {
+      return { ok: false, error: "Assist is unavailable" };
+    }
     const known = data.known
       .filter((item) => item.question && item.answer)
       .map((item) => `Q: ${item.question}\nA: ${item.answer}`)
       .join("\n");
     const jobs = data.jobs.map((job, index) => `${index + 1}. ${job.title} at ${job.company || "unknown"} | ${job.url}`).join("\n");
-    const response = await fetch("https://api.x.ai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model: "grok-4.5",
-        max_tokens: 1400,
-        messages: [
-          {
-            role: "user",
-            content: `Prepare Saudi job applications for this candidate. Do not claim any application was submitted.
+    const prompt = `Prepare Saudi job applications for this candidate. Do not claim any application was submitted.
 Candidate: ${data.name || "the candidate"}
 CV summary: ${data.summary || "not provided"}
 Known answers:
@@ -149,14 +172,9 @@ Return JSON only: {"packs":[{"url":"","letter":"","answers":[{"question":"","ans
 One pack per job, same url. letter under 120 words, only facts from the summary.
 answers reuses known answers, maximum 3 per job.
 ask is questions you cannot answer for any of these jobs, maximum 2, or [].
-Never invent numbers, employers, or years.`,
-          },
-        ],
-      }),
-    });
-    if (!response.ok) return { ok: false, error: "Could not prepare these applications" };
-    const payload = (await response.json()) as { choices?: { message?: { content?: string } }[] };
-    const text = payload.choices?.[0]?.message?.content ?? "";
+Never invent numbers, employers, or years.`;
+    const text = await callAssistLlm(prompt, 1400);
+    if (!text) return { ok: false, error: "Could not prepare these applications" };
     const match = text.match(/\{[\s\S]*\}/);
     if (!match) return { ok: false, error: "No draft came back" };
     let parsed: { packs?: QueuePack[]; ask?: string[] } = {};
