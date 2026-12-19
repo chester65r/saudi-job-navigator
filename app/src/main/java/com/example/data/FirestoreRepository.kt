@@ -6,6 +6,7 @@ import com.example.domain.WebUrlValidator
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -136,7 +137,10 @@ class FirestoreRepository(
             val safeLinkedIn = if (cleanLinkedIn.isEmpty()) {
                 ""
             } else {
-                WebUrlValidator.normalizeHttps(cleanLinkedIn, 300)
+                // Profiles saved before HTTPS validation may contain a scheme-less
+                // host. Normalize that legacy form instead of making every later
+                // profile save fail on the pre-filled value.
+                WebUrlValidator.normalizeLegacyHttps(cleanLinkedIn, 300)
                     ?: throw IllegalArgumentException("LinkedIn URL must be a valid HTTPS URL.")
             }
             docRef.update(
@@ -214,6 +218,31 @@ class FirestoreRepository(
         return "url_$hex"
     }
 
+    /** Return the normalized URL and whether a pre-deterministic-ID row exists. */
+    private suspend fun resolveApplicationUrl(
+        collectionRef: CollectionReference,
+        uid: String,
+        url: String
+    ): Pair<String, Boolean> {
+        val requestedUrl = url.trim()
+        require(requestedUrl.length <= 1000) { "Job URL is too long." }
+        val cleanUrl = if (requestedUrl.isEmpty()) {
+            ""
+        } else {
+            WebUrlValidator.normalizeHttps(requestedUrl, 1000)
+                ?: throw IllegalArgumentException("Job URL must be a valid HTTPS URL.")
+        }
+        if (cleanUrl.isEmpty()) return "" to false
+
+        val legacyMatch = collectionRef
+            .whereEqualTo("userId", uid)
+            .whereEqualTo("url", cleanUrl)
+            .limit(1)
+            .get()
+            .await()
+        return cleanUrl to !legacyMatch.isEmpty
+    }
+
     suspend fun addIfUrlNotTracked(
         role: String,
         source: String,
@@ -222,25 +251,9 @@ class FirestoreRepository(
         return try {
             val uid = requireUserId()
             val collectionRef = db.collection("users").document(uid).collection("applications")
-            val requestedUrl = url.trim()
-            require(requestedUrl.length <= 1000) { "Job URL is too long." }
-            val cleanUrl = if (requestedUrl.isEmpty()) {
-                ""
-            } else {
-                WebUrlValidator.normalizeHttps(requestedUrl, 1000)
-                    ?: throw IllegalArgumentException("Job URL must be a valid HTTPS URL.")
-            }
-
-            if (cleanUrl.isNotEmpty()) {
-                // Legacy records used random document IDs; check them before the stable-ID transaction.
-                val legacyMatch = collectionRef
-                    .whereEqualTo("userId", uid)
-                    .whereEqualTo("url", cleanUrl)
-                    .limit(1)
-                    .get()
-                    .await()
-                if (!legacyMatch.isEmpty) return Result.success(Unit)
-            }
+            val (cleanUrl, legacyExists) = resolveApplicationUrl(collectionRef, uid, url)
+            // Legacy records used random document IDs; this import is idempotent.
+            if (legacyExists) return Result.success(Unit)
 
             val docRef = if (cleanUrl.isNotEmpty()) {
                 collectionRef.document(stableApplicationDocumentId(cleanUrl))
@@ -310,28 +323,11 @@ class FirestoreRepository(
         return try {
             val uid = requireUserId()
             val collectionRef = db.collection("users").document(uid).collection("applications")
-            val requestedUrl = url.trim()
-            require(requestedUrl.length <= 1000) { "Job URL is too long." }
-            val cleanUrl = if (requestedUrl.isEmpty()) {
-                ""
-            } else {
-                WebUrlValidator.normalizeHttps(requestedUrl, 1000)
-                    ?: throw IllegalArgumentException("Job URL must be a valid HTTPS URL.")
-            }
-
-            if (cleanUrl.isNotEmpty()) {
-                // Detect records created before deterministic URL IDs were introduced.
-                val legacyMatch = collectionRef
-                    .whereEqualTo("userId", uid)
-                    .whereEqualTo("url", cleanUrl)
-                    .limit(1)
-                    .get()
-                    .await()
-                if (!legacyMatch.isEmpty) {
-                    return Result.failure(
-                        IllegalStateException("This job listing is already in your application tracker.")
-                    )
-                }
+            val (cleanUrl, legacyExists) = resolveApplicationUrl(collectionRef, uid, url)
+            if (legacyExists) {
+                return Result.failure(
+                    IllegalStateException("This job listing is already in your application tracker.")
+                )
             }
 
             val docRef = if (cleanUrl.isNotEmpty()) {

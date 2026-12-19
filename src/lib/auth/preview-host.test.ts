@@ -2,12 +2,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   betterAuthPreviewHosts,
+  isE2BPreviewHostname,
+  isExpectedSandboxHostname,
   isLivePreviewHostname,
+  isSharedPathPreviewHostname,
   PREVIEW_HOST_PATTERNS,
+  sandboxPreviewHostname,
 } from "./preview-host.ts";
 
-describe("preview host allowlist", () => {
-  it("covers Arena, Grok sandbox, and existing path-based preview hosts", () => {
+describe("preview host policy", () => {
+  it("keeps UI preview hosts separate from auth-eligible hosts", () => {
     for (const host of [
       "8080-example.e2b.app",
       "app.grok-sandbox.com",
@@ -17,9 +21,36 @@ describe("preview host allowlist", () => {
     ]) {
       assert.equal(isLivePreviewHostname(host), true, host);
     }
-    assert.equal(betterAuthPreviewHosts().includes("*.e2b.app"), true);
-    assert.equal(betterAuthPreviewHosts().includes("preview.grok.mil"), true);
     assert.equal(PREVIEW_HOST_PATTERNS.includes(".e2b.app"), true);
+    assert.equal(PREVIEW_HOST_PATTERNS.includes("preview.grok.mil"), true);
+    assert.deepEqual(betterAuthPreviewHosts("example"), ["8080-example.e2b.app"]);
+    assert.deepEqual(betterAuthPreviewHosts(), []);
+    assert.equal(betterAuthPreviewHosts("example").includes("*.e2b.app"), false);
+    assert.equal(betterAuthPreviewHosts("example").includes("preview.grok.mil"), false);
+  });
+
+  it("derives only the exact sandbox hostname and rejects invalid metadata", () => {
+    assert.equal(sandboxPreviewHostname("Example"), "8080-example.e2b.app");
+    assert.equal(isExpectedSandboxHostname("8080-example.e2b.app", "example"), true);
+    assert.equal(isExpectedSandboxHostname("8080-other.e2b.app", "example"), false);
+    assert.equal(isExpectedSandboxHostname("example.e2b.app", "example"), false);
+    assert.equal(isE2BPreviewHostname("8080-example.e2b.app"), true);
+    assert.equal(isE2BPreviewHostname("e2b.app"), false);
+    for (const id of [undefined, "", "bad_id", "-bad", "bad-", "a".repeat(64)]) {
+      assert.equal(sandboxPreviewHostname(id), null, String(id));
+    }
+  });
+
+  it("identifies all shared path origins without disabling their UI rewrites", () => {
+    for (const host of [
+      "preview.grok.genai.mil",
+      "Preview.Grok.Mil.",
+      "preview.grokgsac.com",
+    ]) {
+      assert.equal(isSharedPathPreviewHostname(host), true, host);
+    }
+    assert.equal(isSharedPathPreviewHostname("app.grok-sandbox.com"), false);
+    assert.equal(isSharedPathPreviewHostname("preview.grok.mil.evil.test"), false);
   });
 
   it("rejects lookalikes, parent domains, credentials, and ports", () => {

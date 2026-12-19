@@ -7,7 +7,15 @@ import {
   type ReactNode,
 } from "react";
 import { Navigate } from "@tanstack/react-router";
-import { authEnabled, signIn, signOut } from "./client";
+import {
+  AUTH_ORIGIN_BLOCKED_MESSAGE,
+  authEnabled,
+  authExplicitlyDisabled,
+  authOriginAllowed,
+  devFallbackAllowed,
+  signIn,
+  signOut,
+} from "./client";
 import { hasGateSessionMarker } from "./gate-session-marker";
 import { resolveAuthConfiguration, resolveSignInGateState } from "./sign-in-gate";
 import { useCurrentUser, useCurrentUserState } from "./use-current-user";
@@ -18,6 +26,7 @@ type AuthConfiguration = {
   loading: boolean;
   configured: boolean;
   devFallbackBlocked: boolean;
+  authOriginAllowed: boolean;
   providers: readonly GrokProvider[];
 };
 
@@ -25,6 +34,7 @@ const AuthConfigurationContext = createContext<AuthConfiguration>({
   loading: true,
   configured: false,
   devFallbackBlocked: false,
+  authOriginAllowed,
   providers: [],
 });
 
@@ -34,9 +44,9 @@ const noGateSessionOnServer = () => false;
 /**
  * Auth state components — plain wrappers around `useCurrentUserState()`.
  *
- * With auth on, visitors are signed out until they authenticate — in the sandbox
- * live preview too, which does real sign-in. The shared dev user appears only
- * when auth is disabled (`VITE_AUTH_ENABLED=false`, the shipped default).
+ * With auth on, visitors are signed out until they authenticate on an eligible
+ * origin. The shared dev user appears only when auth is explicitly disabled and
+ * the origin permits the local fallback; shared path origins always stay signed out.
  * While the session is still resolving, gates that care about signed-out state
  * render nothing so there's no signed-out flash on hard reload.
  */
@@ -72,6 +82,17 @@ export function RedirectToSignIn({ to = SIGN_IN_PATH }: { to?: string }) {
   return <Navigate to={to} />;
 }
 
+function AuthNotice({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <main className="mx-auto flex min-h-dvh w-full max-w-xl items-center px-6">
+      <section className="w-full border border-border bg-surface p-6" role="alert">
+        <h1 className="text-2xl font-medium">{title}</h1>
+        <p className="mt-3 text-sm leading-6 text-muted">{children}</p>
+      </section>
+    </main>
+  );
+}
+
 export function SignInGate({
   children,
   fallback,
@@ -84,16 +105,31 @@ export function SignInGate({
     loading: true,
     configured: false,
     devFallbackBlocked: false,
+    authOriginAllowed,
     providers: [],
   });
   useEffect(() => {
+    // Do not call even the public status function from a shared origin. Direct
+    // callers are still protected by the status handler's server-side guard.
+    if (!authOriginAllowed) {
+      setConfiguration({
+        loading: false,
+        configured: false,
+        devFallbackBlocked: false,
+        authOriginAllowed: false,
+        providers: [],
+      });
+      return;
+    }
     let cancelled = false;
     void getAuthStatus().then(
       (status) => {
         if (!cancelled) {
+          const resolved = resolveAuthConfiguration(status);
           setConfiguration({
             loading: false,
-            ...resolveAuthConfiguration(status),
+            ...resolved,
+            authOriginAllowed: authOriginAllowed && resolved.authOriginAllowed,
             providers: status.providers,
           });
         }
@@ -103,7 +139,8 @@ export function SignInGate({
           setConfiguration({
             loading: false,
             configured: false,
-            devFallbackBlocked: !authEnabled,
+            devFallbackBlocked: authExplicitlyDisabled && !devFallbackAllowed,
+            authOriginAllowed,
             providers: [],
           });
         }
@@ -117,23 +154,18 @@ export function SignInGate({
   const state = resolveSignInGateState({ isPending, hasUser: user !== null });
   let content: ReactNode = null;
   if (!configuration.loading && state !== "pending") {
-    if (
+    if (!configuration.authOriginAllowed) {
+      content = <AuthNotice title="Sign-in is unavailable here">{AUTH_ORIGIN_BLOCKED_MESSAGE}</AuthNotice>;
+    } else if (
       configuration.devFallbackBlocked ||
       (authEnabled && !configuration.configured && !user)
     ) {
       content = (
-        <main className="mx-auto flex min-h-dvh w-full max-w-xl items-center px-6">
-          <section className="w-full border border-border bg-surface p-6" role="alert">
-            <h1 className="text-2xl font-medium">
-              {configuration.devFallbackBlocked
-                ? "Sign-in is required for this deployment"
-                : "Sign-in is not configured"}
-            </h1>
-            <p className="mt-3 text-sm leading-6 text-muted">
-              Configure Google or Grok OAuth on the server. The shared development identity is available only when auth is explicitly disabled and no real database is configured; protected data never falls back to that identity in a deployment.
-            </p>
-          </section>
-        </main>
+        <AuthNotice title={configuration.devFallbackBlocked
+          ? "Sign-in is required for this deployment"
+          : "Sign-in is not configured"}>
+          Configure Google or Grok OAuth on the server. The shared development identity is available only when auth is explicitly disabled and no real database is configured; protected data never falls back to that identity in a deployment.
+        </AuthNotice>
       );
     } else if (state === "signed_in") {
       content = children;
@@ -149,9 +181,10 @@ export function SignInGate({
 }
 
 export function SignInButtons() {
-  const { providers } = useContext(AuthConfigurationContext);
+  const { providers, authOriginAllowed: originAllowed } = useContext(AuthConfigurationContext);
   const [pendingProvider, setPendingProvider] = useState<string | null>(null);
   const [error, setError] = useState("");
+  if (!originAllowed) return null;
   return (
     <div className="flex w-full max-w-sm flex-col gap-2">
       {providers.map((p) => (

@@ -58,4 +58,24 @@ class WebUrlValidatorTest {
         assertNull(WebUrlValidator.normalizeHttps("https://example.com/ü", 21))
         assertNull(WebUrlValidator.normalizeHttps("https://example.com", 0))
     }
+
+    @Test
+    fun normalizesLegacySchemeLessProfileUrlsWithoutAllowingUnsafeSchemes() {
+        assertEquals(
+            "https://linkedin.com/in/legacy",
+            WebUrlValidator.normalizeLegacyHttps(" linkedin.com/in/legacy ")
+        )
+        assertEquals(
+            "https://example.com/profile",
+            WebUrlValidator.normalizeLegacyHttps("https://example.com/profile")
+        )
+        for (value in listOf(
+            "http://example.com/profile",
+            "javascript:alert(1)",
+            "not a url",
+            ""
+        )) {
+            assertNull(value, WebUrlValidator.normalizeLegacyHttps(value))
+        }
+    }
 }

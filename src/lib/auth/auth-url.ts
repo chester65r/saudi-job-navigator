@@ -1,7 +1,12 @@
-import { previewPathPrefix } from "../preview-path-prefix.ts";
+import {
+  isSharedPathPreviewHostname,
+  previewPathPrefix,
+} from "../preview-path-prefix.ts";
 
 export const AUTH_API_PATH = "/api/auth";
 export const AUTH_POPUP_PATH = "/auth/popup";
+export const AUTH_ORIGIN_BLOCKED_MESSAGE =
+  "Sign-in is unavailable on shared path-based preview origins; use a dedicated app origin.";
 
 export type AuthRequestMatch = {
   kind: "api" | "popup" | "invalid";
@@ -135,10 +140,13 @@ export function requestAuthBaseURL(
   request: Request,
   configuredPrefix = "",
 ): string | null {
+  const url = new URL(request.url);
+  // Matching still identifies auth candidates so the dispatcher can return a
+  // deliberate 403; no auth context or callback URL is created for shared hosts.
+  if (isSharedPathPreviewHostname(url.hostname)) return null;
   const match = matchAuthRequest(request, configuredPrefix);
   if (!match || match.kind === "invalid" || !match.prefix) return null;
-  const origin = new URL(request.url).origin;
-  return normalizeAuthBaseURL(`${origin}${match.prefix}`);
+  return normalizeAuthBaseURL(`${url.origin}${match.prefix}`);
 }
 
 export type BrowserAuthURLs = {
@@ -152,6 +160,9 @@ export function resolveBrowserAuthURLs(
   location: { origin: string; hostname: string; pathname: string },
   configuredBaseURL?: string,
 ): BrowserAuthURLs {
+  if (isSharedPathPreviewHostname(location.hostname)) {
+    throw new Error(AUTH_ORIGIN_BLOCKED_MESSAGE);
+  }
   const pathPrefix = previewPathPrefix(location.hostname, location.pathname) ?? "";
   const authBaseURL = normalizeAuthBaseURL(
     configuredBaseURL?.trim() || `${location.origin}${pathPrefix}`,

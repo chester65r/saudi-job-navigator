@@ -83,8 +83,8 @@ export async function handleAuthPopupRequest(request: Request): Promise<Response
         // cookies and return a consistent response to the Vite middleware.
         disableRedirect: true,
       },
-      // Forward the preview host so Better Auth derives the correct baseURL /
-      // redirect_uri for the dynamic `*.grok-sandbox.com` origin.
+      // Forward the validated public host so Better Auth derives the correct
+      // baseURL / redirect_uri for the exact eligible preview origin.
       headers: request.headers,
       asResponse: true,
     });

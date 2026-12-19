@@ -3,16 +3,32 @@ import { runPreSignInSignOut, runSignOut } from "../../../scripts/sign-out-plan.
 import { GROK_PROVIDERS } from "./providers";
 import { isLivePreviewHostname } from "./preview-host";
 import {
+  AUTH_ORIGIN_BLOCKED_MESSAGE,
   resolveAppDestination,
   resolveBrowserAuthURLs,
   type BrowserAuthURLs,
 } from "./auth-url";
+import { resolveBrowserAuthPolicy } from "./sign-in-gate";
 
-const browserAuthURLs: BrowserAuthURLs | null = typeof window === "undefined"
-  ? null
-  : resolveBrowserAuthURLs(window.location, import.meta.env.VITE_AUTH_BASE_URL);
+const browserPolicy = resolveBrowserAuthPolicy(
+  import.meta.env.VITE_AUTH_ENABLED === "false",
+  typeof window === "undefined" ? undefined : window.location.hostname,
+);
+
+/** Origin eligibility is distinct from the explicit auth-off build flag. */
+export const authOriginAllowed = browserPolicy.authOriginAllowed;
+export const authEnabled = browserPolicy.authEnabled;
+export const devFallbackAllowed = browserPolicy.devFallbackAllowed;
+export const authExplicitlyDisabled = import.meta.env.VITE_AUTH_ENABLED === "false";
+export { AUTH_ORIGIN_BLOCKED_MESSAGE };
+
+const browserAuthURLs: BrowserAuthURLs | null =
+  typeof window === "undefined" || !authOriginAllowed
+    ? null
+    : resolveBrowserAuthURLs(window.location, import.meta.env.VITE_AUTH_BASE_URL);
 
 function requiredBrowserAuthURLs(): BrowserAuthURLs {
+  if (!authOriginAllowed) throw new Error(AUTH_ORIGIN_BLOCKED_MESSAGE);
   if (!browserAuthURLs) throw new Error("Browser auth URLs are unavailable during SSR");
   return browserAuthURLs;
 }
@@ -22,8 +38,9 @@ function requiredBrowserAuthURLs(): BrowserAuthURLs {
  *
  * Talks to this app's OWN Better Auth at same-origin `/api/auth/*`. In the live
  * preview the app is an embedded iframe with PARTITIONED cookies, so after a
- * popup sign-in it can't read the session cookie — it authenticates with a
- * bearer token instead (captured from the popup, see `signIn`). The `onRequest`
+ * popup sign-in on an eligible dedicated origin it can't read the session cookie
+ * — it authenticates with a bearer token instead (captured from the popup, see
+ * `signIn`). Shared path origins never use this flow. The `onRequest`
  * hook attaches that token when present; when deployed (cookie auth) no token
  * is stored, so nothing changes.
  *
@@ -35,6 +52,9 @@ export const authClient = createAuthClient({
   baseURL: browserAuthURLs?.authBaseURL,
   fetchOptions: {
     onRequest(ctx) {
+      // Do not even issue a raw client request on a shared origin. The server
+      // guard remains authoritative for requests made outside this client.
+      if (!authOriginAllowed) throw new Error(AUTH_ORIGIN_BLOCKED_MESSAGE);
       const token = getBearerToken();
       if (token) ctx.headers.set("Authorization", `Bearer ${token}`);
       return ctx;
@@ -42,28 +62,33 @@ export const authClient = createAuthClient({
   },
 });
 
-/**
- * True when sign-in UI should be shown — i.e. whenever `VITE_AUTH_ENABLED` is
- * not `"false"`. The shipped template sets it to `"false"`
- * (`.grok/app-env.json`), which selects the dev user (see `use-current-user`);
- * with the key removed, sign-in is real in preview (baked preview client) and
- * when deployed (injected per-app client).
- */
-export const authEnabled = import.meta.env.VITE_AUTH_ENABLED !== "false";
-
 /** The upstream providers to render sign-in buttons for. */
 export { GROK_PROVIDERS };
 
 // ── Live-preview bearer token ────────────────────────────────────────────────
-// The embedded preview iframe has partitioned cookies, so we keep the session's
-// bearer token in sessionStorage and attach it to every Better Auth request (and
-// to server functions, via `@/lib/auth/middleware`). Empty everywhere except the
-// preview after a popup sign-in, so the cookie path is untouched elsewhere.
+// The embedded preview iframe has partitioned cookies, so an eligible preview
+// keeps the session's bearer token in origin-scoped sessionStorage. Shared
+// path-based origins are never eligible: another app on the same origin could
+// read that token. On those origins we remove our old key and never read/write
+// a bearer token; the server also rejects any token presented directly.
 const BEARER_KEY = "grok-auth.bearer-token";
 
-/** The stored preview bearer token, or null. */
+function clearBearerTokenStorage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(BEARER_KEY);
+  } catch {
+    /* storage unavailable — ignore */
+  }
+}
+
+/** The stored preview bearer token, or null on every ineligible origin. */
 export function getBearerToken(): string | null {
   if (typeof window === "undefined") return null;
+  if (!authOriginAllowed) {
+    clearBearerTokenStorage();
+    return null;
+  }
   try {
     return window.sessionStorage.getItem(BEARER_KEY);
   } catch {
@@ -73,21 +98,28 @@ export function getBearerToken(): string | null {
 
 function setBearerToken(token: string | null): void {
   if (typeof window === "undefined") return;
+  if (!authOriginAllowed || !token) {
+    clearBearerTokenStorage();
+    return;
+  }
   try {
-    if (token) window.sessionStorage.setItem(BEARER_KEY, token);
-    else window.sessionStorage.removeItem(BEARER_KEY);
+    window.sessionStorage.setItem(BEARER_KEY, token);
   } catch {
     /* storage unavailable — ignore */
   }
 }
 
+// Remove a token left by an older version before any other code can use it.
+if (typeof window !== "undefined" && !authOriginAllowed) clearBearerTokenStorage();
+
 /**
- * The sandbox live preview runs this app inside an iframe on a `*.grok-sandbox.com`
- * host, where a full-page redirect to the broker can't work — so sign-in uses a
- * popup there and a normal redirect everywhere else.
+ * An eligible sandbox live preview runs this app inside an iframe, where a
+ * full-page redirect to the broker can't work — so sign-in uses a popup there
+ * and a normal redirect everywhere else. Shared path origins are excluded.
  */
 function inLivePreview(): boolean {
   return (
+    authOriginAllowed &&
     typeof window !== "undefined" &&
     isLivePreviewHostname(window.location.hostname)
   );
@@ -114,6 +146,7 @@ export async function signIn(
   providerId: string,
   opts: { callbackURL?: string; errorCallbackURL?: string } = {},
 ): Promise<void> {
+  if (!authOriginAllowed) throw new Error(AUTH_ORIGIN_BLOCKED_MESSAGE);
   const urls = requiredBrowserAuthURLs();
   const callbackURL = resolveAppDestination(urls, opts.callbackURL ?? "/");
   const errorCallbackURL = resolveAppDestination(urls, opts.errorCallbackURL ?? "/");
@@ -237,6 +270,10 @@ function waitForPopupToken(popup: Window): Promise<string | null> {
  * preview the local clear is sufficient, so it always resolves.
  */
 export async function signOut(redirectTo = "/"): Promise<void> {
+  if (!authOriginAllowed) {
+    clearBearerTokenStorage();
+    return;
+  }
   const destination = resolveAppDestination(requiredBrowserAuthURLs(), redirectTo);
   await runSignOut({
     livePreview: inLivePreview(),

@@ -1,5 +1,6 @@
 import { getRequest } from "@tanstack/react-start/server";
 import { gateIdentityEnabled } from "./gate-identity.server";
+import { assertAllowedAuthRequest } from "./request-host.server";
 import { auth, authConfigured } from "./server";
 
 /**
@@ -57,8 +58,11 @@ export type VerifiedUser = { id: string; email: string | null };
 export async function getSessionUser(
   bearerToken?: string,
 ): Promise<VerifiedUser | null> {
-  if (!authConfigured && !gateIdentityEnabled()) return null;
   const request = getRequest();
+  // Server functions do not pass through /api/auth. Apply the same origin
+  // policy before reading either a cookie or a caller-supplied bearer token.
+  if (request) assertAllowedAuthRequest(request);
+  if (!authConfigured && !gateIdentityEnabled()) return null;
   if (!request) return null;
   let headers = request.headers;
   if (bearerToken) {
@@ -79,9 +83,14 @@ export async function getSessionUser(
  * - Auth disabled (`VITE_AUTH_ENABLED=false`) + `DATABASE_URL` set -> throw (fail
  *   closed): one shared dev user on a real database would let every visitor
  *   read/write everyone's rows.
- * - Auth disabled + no database -> the shared dev user id.
+ * - Auth disabled + no database -> the shared dev user id only for a validated
+ *   request origin; a missing request context fails closed.
  */
 export async function requireUserId(bearerToken?: string): Promise<string> {
+  const request = getRequest();
+  // This check must precede the auth-off branch: otherwise a shared preview
+  // origin could obtain the development identity without a session lookup.
+  if (request) assertAllowedAuthRequest(request);
   if (!authConfigured && !gateIdentityEnabled()) {
     if (databaseConfigured) {
       throw new Error(
@@ -89,6 +98,7 @@ export async function requireUserId(bearerToken?: string): Promise<string> {
           "refusing to fall back to the shared dev user against a real database.",
       );
     }
+    if (!request) throw new UnauthorizedError();
     return DEV_USER_ID;
   }
   const user = await getSessionUser(bearerToken);

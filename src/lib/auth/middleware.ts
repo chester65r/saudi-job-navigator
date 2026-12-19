@@ -18,11 +18,11 @@ import { createMiddleware } from "@tanstack/react-start";
  *       return sql`select * from todos where user_id = ${context.userId}`;
  *     });
  *
- * Signed out with auth on (live preview included) -> throws an HTTP 401
- * Response (see `verify.server.ts`). With auth disabled (`VITE_AUTH_ENABLED=false`, the
- * shipped default) it resolves the shared dev user — but throws instead when a
- * `DATABASE_URL` is also set, so an app without sign-in must not use this at
- * all. On the auth-on path, use it on every server function that touches
+ * Signed out with auth on (eligible live previews included) -> throws an HTTP
+ * 401 Response (see `verify.server.ts`). With auth disabled on a validated local
+ * origin it resolves the shared dev user — but throws instead when a
+ * `DATABASE_URL` is also set or the origin/request is not eligible. On the
+ * auth-on path, use it on every server function that touches
  * per-user data and scope every query by `context.userId`.
  */
 export const authMiddleware = createMiddleware({ type: "function" })
@@ -39,6 +39,7 @@ export const authMiddleware = createMiddleware({ type: "function" })
     // `isolation.server.ts` — keep this import in sync so image `tsc` resolves
     // it, and so Vite does not ship `@tanstack/react-start/server` to the browser.
     const { assertSameSiteRequest, CrossSiteRequestError } = await import("./isolation.server");
+    const { AuthRequestOriginError } = await import("./request-host.server");
     const { requireUserId, UnauthorizedError } = await import("./verify.server");
     try {
       // Reject scripted cross-site/sibling requests before touching per-user data.
@@ -49,7 +50,11 @@ export const authMiddleware = createMiddleware({ type: "function" })
       // This Start version serializes ordinary middleware exceptions in a
       // HTTP-200 envelope. A thrown Response preserves the actual auth status
       // and makes the client reject the call instead of resolving with data.
-      if (error instanceof CrossSiteRequestError || error instanceof UnauthorizedError) {
+      if (
+        error instanceof CrossSiteRequestError ||
+        error instanceof UnauthorizedError ||
+        error instanceof AuthRequestOriginError
+      ) {
         throw new Response(error.message, {
           status: error.status,
           statusText: error.status === 401 ? "Unauthorized" : "Forbidden",

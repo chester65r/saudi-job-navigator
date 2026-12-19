@@ -17,6 +17,14 @@ object WebUrlValidator {
         } && labels.last().first().isLetter()
     }
 
+    /** Normalize a legacy profile URL that may omit its scheme. */
+    fun normalizeLegacyHttps(value: String, maxLength: Int = 2_048): String? {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) return null
+        val candidate = if (trimmed.contains("://")) trimmed else "https://$trimmed"
+        return normalizeHttps(candidate, maxLength)
+    }
+
     fun normalizeHttps(value: String, maxLength: Int = 2_048): String? {
         val trimmed = value.trim()
         if (maxLength <= 0 || trimmed.isEmpty() || trimmed.length > maxLength) return null

@@ -9,6 +9,7 @@ Selected order: **native APK first, then web/shared features, with tests after e
 ## Status meanings
 
 - **[x] Local:** implemented and checked locally or in the stated CI job. This does not imply a device, OAuth, hosted-data, or production test.
+- **[x] Remote:** implemented and checked in the stated remote builder. This does not imply independent artifact retrieval, a device, OAuth, hosted-data, or production test.
 - **[ ] Pending:** not implemented, not configured, or not verified.
 - **[ ] External:** requires the user’s account, Console configuration, secret, backend, or physical device.
 
@@ -32,7 +33,8 @@ No item below may be described as an end-to-end success until its explicit accep
 - [x] Local: version advanced to `1.2.0` (`versionCode 3`) so this candidate is newer than the previous `1.1.0` (`2`).
 - [x] Local: Firebase JSON validator tests and native design parser tests added; typecheck and ESLint passed after the edits.
 - [x] Local: final `npm test` run reported 324 tests: 316 passed, 8 skipped for absent `.grok` fixtures, 0 failed. Separate Python (31/31), auth invariant, both PGlite modes, native token parity, XML/font checks, and the web production build also passed. Hosted migration was skipped because `DATABASE_URL` is unset.
-- [ ] Pending: Gradle compilation, all native JVM tests, APK assembly, and signature verification for this exact change set.
+- [x] Remote: commit `32a82451078286cc2e0910e87881a504e3eba292` completed Gradle compilation, `testDebugUnitTest`, APK assembly, zipalign, and `apksigner` certificate verification in placeholder deployment `dpl_B4poE3jkUFbwUyoXgzgsmcr1x6AX` (45/45 tasks, `BUILD SUCCESSFUL`). This was a UI-only placeholder build, not independent artifact retrieval or a device test.
+- [ ] Pending: compile and run native JVM tests for the latest Firestore URL-deduplication and legacy-LinkedIn edits. The sandbox has no Java runtime; `npm run check:native-design` passed, but that is not Kotlin compilation or a device test.
 - [ ] Pending: align the remaining job/results/applications/profile/AI screens and launcher artwork; central token changes are not represented as a screen-by-screen visual review.
 - [ ] External: physical-device rendering check in Arabic and English, light and dark modes, at phone and large-font sizes.
 
@@ -40,12 +42,12 @@ No item below may be described as an end-to-end success until its explicit accep
 
 Follow [the Firebase setup guide](firebase-android-setup.md).
 
-- [ ] External: Firebase project and Android app registered for `com.aistudio.saudijobnav.qxkmtp`.
-- [ ] External: stable preview PKCS#12 keystore stored only in Preview environment settings; its SHA-1 registered in Firebase/Google.
-- [ ] External: Google provider enabled and refreshed `google-services.json` supplied through the private Preview environment or ignored local file.
+- [ ] External: Firebase project and Android app registered for `com.aistudio.saudijobnav.qxkmtp`. User reports project `dawam-android` and the correct app registration; Console state has not been independently verified.
+- [ ] External: stable preview PKCS#12 keystore stored only in Preview environment settings; its SHA-1 registered in Firebase/Google. Vercel metadata confirms all four signing variables are Preview-only and the three secrets are sensitive. The restored keystore’s SHA-1 matches the original, and the user reports registering it; no connected build has verified the values together.
+- [ ] External: Google provider enabled and refreshed `google-services.json` supplied through the private Preview environment or ignored local file. The user reports enabling Google and adding the SHA-1. Phone-side metadata checks found project `dawam-android`, the expected package, OAuth client types 1 and 3, an API key, and a mobile SDK app ID. Vercel metadata confirms `GOOGLE_SERVICES_JSON_B64` is sensitive and Preview-only; its value has not been build-tested.
 - [ ] Pending: real config passes `npm run check:firebase`; connected remote build runs without placeholder mode and reports stable signing.
 - [ ] Pending: official Firestore emulator suite passes for this change set.
-- [ ] External: exact named Firestore database created and `firestore.rules` published; open/test-mode rules are not accepted.
+- [ ] External: exact named Firestore database created and `firestore.rules` published; open/test-mode rules are not accepted. **Blocked:** only `(default)` exists, and the Console requests Blaze/billing before adding the required named database. No billing change or default-database substitution has been made.
 - [ ] External: App Check debug token registered if enforcement requires it; release reCAPTCHA configuration remains a separate release gate.
 - [ ] External: real native Credential Manager Google sign-in, cancellation, sign-out, and repeat sign-in tested on a physical device. No WebView OAuth substitute.
 - [ ] External: profile/application create, read, update, delete, restart persistence, and hosted Firebase Console data verified.
@@ -53,6 +55,7 @@ Follow [the Firebase setup guide](firebase-android-setup.md).
 
 ## Phase 3 — Web authentication and hosted private data
 
+- [x] Local: shared path-based preview hosts remain UI-previewable but are denied for auth APIs, popup OAuth, server-function identity resolution, bearer storage, and development fallback. E2B auth requires the exact derived sandbox host and matching connection/forwarded hosts; proxy trust is explicit rather than inferred from `E2B_SANDBOX`. OAuth `state` and `oauth_state` cookies use `__Host-` names.
 - [ ] External: Better Auth Google or Grok provider configured with the exact deployed callback URL.
 - [ ] External: real hosted PostgreSQL selected, migrations applied, and backups/retention reviewed.
 - [ ] Pending: real provider callback and account-link test; manual signed-cookie fixtures are not accepted as OAuth evidence.
@@ -96,6 +99,9 @@ Follow [the Firebase setup guide](firebase-android-setup.md).
 | Change set | Evidence | Result | Not proven |
 | --- | --- | --- | --- |
 | Previous web baseline | `npm test`, typecheck, lint, Python, auth invariant, PGlite | Passed as recorded in the session baseline | APK, real OAuth, hosted data, connectors, physical device |
-| Current Phase 1 edits | `npm test`: 316 passed / 8 skipped / 0 failed (324 total); Python 31/31; typecheck; ESLint; auth invariant; both PGlite modes; native design/XML/font checks; `npm run build` | Passed locally. Web build emitted existing module-directive warnings; hosted migration skipped with no `DATABASE_URL` | Gradle/APK, Firestore emulator, real OAuth, hosted data, connectors, independent checksum, and physical device |
+| Current Phase 1 edits | `npm test`: 316 passed / 8 skipped / 0 failed (324 total); Python 31/31; typecheck; ESLint; auth invariant; both PGlite modes; native design/XML/font checks; `npm run build` | Passed locally. Web build emitted existing module-directive warnings; hosted migration skipped with no `DATABASE_URL` | Firestore emulator, real OAuth, hosted data, connectors, independent checksum, and physical device |
+| `32a82451078286cc2e0910e87881a504e3eba292` remote placeholder build | Vercel `dpl_B4poE3jkUFbwUyoXgzgsmcr1x6AX`; `ALLOW_PLACEHOLDER_FIREBASE=true bash scripts/build-android-preview.sh` | `BUILD SUCCESSFUL`; 45/45 tasks; version `1.2.0` (`3`); APK SHA-256 `840a4498e7851c6ef06927745d260739888fc47d46cc302bdd9544e6816bae9c`; builder certificate SHA-1 `dd35b3185c2d0d52329e5b0b586d6ab0b2e323f6` | Placeholder Firebase only; ephemeral builder signing is not the new stable preview identity; no independent download, installation, Arabic rendering, real OAuth/Firestore/App Check, or connected-device evidence |
+| Current security/review edits (working tree) | `npm test`: 326 passed / 8 skipped / 0 failed (334 total); Python 31/31; typecheck; ESLint; auth invariant; both PGlite modes; native-design check; `npm run build`. Live curl probes: shared auth 403, wrong/mismatched sandbox hosts 403, exact matching sandbox host 200/`null`; shared career RPC 403 versus loopback signed-out 401 | Web checks and targeted origin guards passed. Firestore URL lookup duplication was consolidated and legacy scheme-less LinkedIn normalization received a JVM test | No Java runtime was available, so the latest Kotlin edits have not been compiled or run locally. No real OAuth, hosted data, Firestore emulator, independent APK, physical-device, or production result |
+| Firebase/preview setup checkpoint | Vercel Preview metadata for four signing values plus `GOOGLE_SERVICES_JSON_B64`; user-reported Console steps; phone-side non-secret JSON metadata checks | All five variables have the intended Preview targets and sensitive types where required. Restored keystore SHA-1 matches `1B:EE:8E:A9:2E:D9:8D:72:A9:BB:E8:0F:DC:B9:FF:EF:62:60:F4:A1` | Values have not been tested together in a build. Required named Firestore database is blocked by Blaze/billing; only `(default)` exists. No live OAuth, Firestore, App Check, or device result |
 
 Update this table after every phase with the exact command, commit, pass/fail counts, artifact digest, and remaining limitations.

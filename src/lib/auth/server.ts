@@ -14,15 +14,16 @@
  * Tri-mode:
  *   - Deployed: the deployer injects a per-app `GROK_AUTH_*` + `BETTER_AUTH_URL`
  *     + `DATABASE_URL`, so real federated auth is persisted in Postgres.
- *   - Sandbox live preview: no injection -> falls back to the shared **preview
- *     client** (`./preview`) and derives the preview's `https://*.grok-sandbox.com`
- *     origin from the request, so real sign-in works (no demo users). Sessions
- *     and identities persist in the embedded PGLite DB (same DB as app data);
- *     the process restart wipes both. Live-preview iframe clients use a bearer
- *     token (partitioned cookies) — see `client.ts`.
+ *   - Sandbox live preview: an explicitly configured preview client (`./preview`)
+ *     and an exact validated public host are required for real sign-in (no demo
+ *     users). Shared path-based origins never receive auth. Sessions and
+ *     identities persist in the embedded PGLite DB (same DB as app data); the
+ *     process restart wipes both. Eligible iframe clients use a bearer token
+ *     (partitioned cookies) — see `client.ts`.
  *   - Off (`VITE_AUTH_ENABLED=false`, the shipped default): no providers;
- *     `requireUserId` resolves a dev user with no database configured, and
- *     throws fail-closed once `DATABASE_URL` is set (see `verify.server.ts`).
+ *     `requireUserId` resolves a dev user only for a validated request origin
+ *     with no database configured, and throws fail-closed otherwise (see
+ *     `verify.server.ts`).
  *
  * NEVER import this from client code — it pulls in `pg` + the preview secret +
  * server-only Better Auth internals. The client uses `@/lib/auth/client`;
@@ -83,8 +84,8 @@ const env = (key: string): string | undefined => {
 export const authDisabled = env("VITE_AUTH_ENABLED") === "false";
 
 // Broker federation creds: the deployer injects a per-app client when deployed;
-// otherwise fall back to the shared live-preview client, which the broker accepts
-// for any `*.grok-sandbox.com` callback (see `./preview`).
+// otherwise it may fall back to the explicitly configured preview client. The
+// request guard still requires an exact eligible callback host (see `./preview`).
 const grokIssuer = env("GROK_AUTH_ISSUER") ?? GROK_ISSUER_DEFAULT;
 const grokClientId = env("GROK_AUTH_CLIENT_ID") ?? PREVIEW_CLIENT_ID;
 const grokClientSecret = env("GROK_AUTH_CLIENT_SECRET") ?? PREVIEW_CLIENT_SECRET;
@@ -99,11 +100,9 @@ export const standaloneGoogleEnabled =
 export const authConfigured = grokOAuthEnabled || standaloneGoogleEnabled;
 
 // This app's own Better Auth origin. When deployed the deployer injects the
-// public URL. In the sandbox live preview there's no fixed URL (each preview gets
-// a dynamic `*.grok-sandbox.com` host), so we hand Better Auth a dynamic baseURL:
-// it derives the origin per-request from the (proxied) host, validated against the
-// preview allowlist, which makes the OAuth `redirect_uri` the concrete preview URL
-// the broker's preview client accepts.
+// public URL. In an E2B sandbox the exact public host is derived from
+// E2B_SANDBOX_ID; no wildcard preview host is trusted by default. Shared
+// path-based preview origins are rejected before this handler is reached.
 const configuredBaseURL = env("BETTER_AUTH_URL");
 const explicitBaseURL = configuredBaseURL
   ? normalizeAuthBaseURL(configuredBaseURL)
@@ -131,7 +130,7 @@ const LOCAL_DEV_ORIGINS: string[] = [
 ];
 const baseURL = explicitBaseURL ?? {
   // Include loopback hosts so dynamic baseURL resolves for local email/password
-  // (not only the preview wildcard).
+  // alongside the exact configured preview host.
   allowedHosts: [
     ...previewAllowedHosts,
     "localhost:*",
@@ -149,9 +148,10 @@ const baseURL = explicitBaseURL ?? {
 const trustedOrigins: string[] = explicitBaseURL
   ? [new URL(explicitBaseURL).origin, ...LOCAL_DEV_ORIGINS]
   : [
-      // Host wildcards (matched against Origin's host)
+      // Exact hosts (matched against Origin's host); any additional wildcard
+      // must be explicitly configured by the deployer.
       ...previewAllowedHosts,
-      // Full-origin wildcards (matched against Origin)
+      // Full-origin forms matched against Origin.
       ...previewAllowedHosts.flatMap((host) => [`https://${host}`, `http://${host}`]),
       ...LOCAL_DEV_ORIGINS,
     ];
@@ -273,6 +273,10 @@ function buildAuth(override?: { baseURL: string; basePath: string }) {
       session_data: { name: "__Host-grok-auth.session_data" },
       account_data: { name: "__Host-grok-auth.account_data" },
       dont_remember: { name: "__Host-grok-auth.dont_remember" },
+      // Better Auth uses `state` for database-backed OAuth state and
+      // `oauth_state` for cookie-backed state. Harden both storage modes.
+      state: { name: "__Host-grok-auth.state" },
+      oauth_state: { name: "__Host-grok-auth.oauth_state" },
     },
   },
 
