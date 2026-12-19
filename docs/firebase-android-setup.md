@@ -119,6 +119,16 @@ The rules default-deny unmatched access and scope profiles/applications to `requ
 npm run test:firestore
 ```
 
+`firebase-tools@16.0.1` requires **Java 25 or newer**. The Android preview builder intentionally uses JDK 17 for Gradle, so do not reuse that `JAVA_HOME` for this command. On Linux x86_64, the reproducible pinned-runner alternative downloads and verifies Temurin 25.0.5.1 before starting the emulator:
+
+```bash
+bash scripts/test-firestore-with-jdk25.sh
+# Or run the APK build and then the emulator suite in one preview build:
+RUN_FIRESTORE_TESTS=true bash scripts/build-android-preview.sh
+```
+
+The emulator uses the local demo project and named-database rules target; it does not test hosted Firestore, OAuth, App Check, or a physical device.
+
 Official references: [manage databases](https://firebase.google.com/docs/firestore/manage-databases) and [Firestore security rules](https://firebase.google.com/docs/firestore/security/get-started).
 
 ## 5. App Check for the debug APK
