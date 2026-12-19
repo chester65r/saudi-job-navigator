@@ -25,6 +25,8 @@
     "preview:stop": "node scripts/preview.mjs stop",
     "typecheck": "tsc --noEmit",
     "check:auth": "node scripts/check-auth-invariant.mjs",
+    "check:firebase": "node scripts/check-firebase-config.mjs",
+    "check:native-design": "node scripts/check-native-design.mjs",
     "check:pglite": "node scripts/check-pglite.mjs auth-off && node scripts/check-pglite.mjs auth-on",
     "check:postgres": "node scripts/check-postgres.mjs",
     "check:postgres:browser": "node scripts/check-postgres.mjs --browser",

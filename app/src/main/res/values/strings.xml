@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">وظيفتي</string>
+    <string name="app_name">دوام</string>
+    <string name="brand_name" translatable="false">Dawam</string>
     <string name="nav_search">البحث</string>
     <string name="nav_applications">طلباتي</string>
     <string name="nav_profile">ملفي والرسائل</string>
@@ -62,9 +63,13 @@
     <string name="suggestions_title">اقتراحات لك</string>
     <string name="no_browser_error">تعذر فتح الرابط. يرجى التأكد من وجود متصفح أو تطبيق مناسب.</string>
     <string name="invalid_url_error">الرابط غير صالح. استخدم رابط HTTPS صحيحًا.</string>
-    <string name="auth_title">مرحبًا بك في وظيفتي</string>
+    <string name="auth_title">سجّل دخولك إلى مسار وظائفك</string>
     <string name="auth_subtitle">سجّل دخولك بحساب Google لحفظ ومزامنة طلبات التوظيف ورسائل التقديم في السحابة.</string>
     <string name="sign_in_with_google">تسجيل الدخول بحساب Google</string>
+    <string name="firebase_placeholder_error">هذه النسخة للمعاينة فقط. أضف إعداد Firebase الحقيقي وأعد بناء التطبيق لتسجيل الدخول والمزامنة.</string>
+    <string name="firebase_missing_error">إعداد Firebase غير مكتمل. أضف ملف google-services.json الصحيح للتطبيق وأعد البناء.</string>
+    <string name="firebase_google_client_error">إعداد Google Sign-In غير مكتمل. فعّل Google في Firebase Authentication ثم نزّل ملف google-services.json المحدّث وأعد البناء.</string>
+    <string name="private_workspace_subtitle">طلباتك وبياناتك خاصة بحسابك.</string>
     <string name="sign_out_btn">تسجيل الخروج</string>
     <string name="edit_profile_btn">تعديل البيانات</string>
     <string name="save_profile_btn">حفظ التغييرات</string>

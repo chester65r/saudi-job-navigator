@@ -14,6 +14,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -36,6 +37,30 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     awaitClose { removeAuthStateListener(listener) }
 }
 
+fun firebaseConfigIssue(context: Context): FirebaseConfigIssue? {
+    val projectId = try {
+        val app = FirebaseApp.getApps(context).firstOrNull() ?: FirebaseApp.initializeApp(context)
+        app?.options?.projectId
+    } catch (_: Exception) {
+        null
+    }
+    val webClientId = try {
+        context.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+        null
+    }
+    return detectFirebaseConfigIssue(projectId, webClientId)
+}
+
+fun firebaseConfigErrorMessage(context: Context, issue: FirebaseConfigIssue): String =
+    context.getString(
+        when (issue) {
+            FirebaseConfigIssue.PLACEHOLDER_UI_ONLY -> R.string.firebase_placeholder_error
+            FirebaseConfigIssue.MISSING_CONFIGURATION -> R.string.firebase_missing_error
+            FirebaseConfigIssue.MISSING_GOOGLE_WEB_CLIENT -> R.string.firebase_google_client_error
+        }
+    )
+
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager,
@@ -45,6 +70,10 @@ fun attemptAutoSignIn(
 ) {
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
+        return
+    }
+    if (firebaseConfigIssue(context) != null) {
+        onUnauthenticated()
         return
     }
     val clientId = try {
@@ -90,6 +119,10 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
+    firebaseConfigIssue(context)?.let { issue ->
+        onAuthError(firebaseConfigErrorMessage(context, issue))
+        return
+    }
     val clientId = try {
         context.getString(R.string.default_web_client_id)
     } catch (_: Exception) {

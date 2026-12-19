@@ -115,8 +115,8 @@ object ExternalActions {
             val builder = CustomTabsIntent.Builder(customTabsSession)
                 .setDefaultColorSchemeParams(
                     CustomTabColorSchemeParams.Builder()
-                        .setToolbarColor(0xFF1B4D3E.toInt())
-                        .setNavigationBarColor(0xFF1B4D3E.toInt())
+                        .setToolbarColor(0xFF121212.toInt())
+                        .setNavigationBarColor(0xFF000000.toInt())
                         .build()
                 )
                 .setShowTitle(true)

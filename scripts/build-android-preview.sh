@@ -101,11 +101,39 @@ fi
 
 CREATED_GOOGLE_SERVICES=""
 CREATED_LOCAL_PROPERTIES=""
+CREATED_PREVIEW_KEYSTORE=""
 cleanup() {
+  if [[ -n "$CREATED_PREVIEW_KEYSTORE" ]]; then rm -f "$CREATED_PREVIEW_KEYSTORE"; fi
   if [[ -n "$CREATED_GOOGLE_SERVICES" ]]; then rm -f "$CREATED_GOOGLE_SERVICES"; fi
   if [[ -n "$CREATED_LOCAL_PROPERTIES" ]]; then rm -f "$CREATED_LOCAL_PROPERTIES"; fi
 }
 trap cleanup EXIT
+
+# Optional stable preview signing. Never print or commit the keystore or its
+# passwords. Direct local Gradle builds can instead use PREVIEW_STORE_FILE.
+PREVIEW_SIGNING_READY=false
+if [[ -n "${PREVIEW_KEYSTORE_B64:-}" ]]; then
+  if [[ -z "${PREVIEW_STORE_PASSWORD:-}" || -z "${PREVIEW_KEY_ALIAS:-}" || -z "${PREVIEW_KEY_PASSWORD:-}" ]]; then
+    echo "PREVIEW_KEYSTORE_B64 requires PREVIEW_STORE_PASSWORD, PREVIEW_KEY_ALIAS, and PREVIEW_KEY_PASSWORD." >&2
+    exit 2
+  fi
+  CREATED_PREVIEW_KEYSTORE="$WORK/preview-keystore.p12"
+  printf '%s' "$PREVIEW_KEYSTORE_B64" | base64 --decode > "$CREATED_PREVIEW_KEYSTORE"
+  chmod 600 "$CREATED_PREVIEW_KEYSTORE"
+  export PREVIEW_STORE_FILE="$CREATED_PREVIEW_KEYSTORE"
+fi
+if [[ -n "${PREVIEW_STORE_FILE:-}" || -n "${PREVIEW_STORE_PASSWORD:-}" || -n "${PREVIEW_KEY_ALIAS:-}" || -n "${PREVIEW_KEY_PASSWORD:-}" ]]; then
+  if [[ -z "${PREVIEW_STORE_FILE:-}" || -z "${PREVIEW_STORE_PASSWORD:-}" || -z "${PREVIEW_KEY_ALIAS:-}" || -z "${PREVIEW_KEY_PASSWORD:-}" ]]; then
+    echo "PREVIEW_STORE_FILE, PREVIEW_STORE_PASSWORD, PREVIEW_KEY_ALIAS, and PREVIEW_KEY_PASSWORD must be supplied together." >&2
+    exit 2
+  fi
+  if [[ ! -f "$PREVIEW_STORE_FILE" ]]; then
+    echo "Preview keystore not found: $PREVIEW_STORE_FILE" >&2
+    exit 2
+  fi
+  export PREVIEW_STORE_FILE PREVIEW_STORE_PASSWORD PREVIEW_KEY_ALIAS PREVIEW_KEY_PASSWORD
+  PREVIEW_SIGNING_READY=true
+fi
 
 GOOGLE_SERVICES="$ROOT/app/google-services.json"
 FIREBASE_MODE="existing-file"
@@ -151,23 +179,20 @@ JSON
 fi
 
 rm -f "$WORK/firebase-mode"
-node - "$GOOGLE_SERVICES" "$WORK/firebase-mode" <<'NODE'
-const fs = require('node:fs');
-const [file, modeFile] = process.argv.slice(2);
-const config = JSON.parse(fs.readFileSync(file, 'utf8'));
-const expected = 'com.aistudio.saudijobnav.qxkmtp';
-const matches = (config.client || []).some((client) =>
-  client?.client_info?.android_client_info?.package_name === expected);
-if (!matches) throw new Error(`google-services.json has no client for ${expected}`);
-if (config.project_info?.project_id === 'ci-placeholder') {
-  fs.writeFileSync(modeFile, 'placeholder-ui-only');
-}
-NODE
+FIREBASE_VALIDATOR_ARGS=("$GOOGLE_SERVICES" --mode-file "$WORK/firebase-mode")
+if [[ "${ALLOW_PLACEHOLDER_FIREBASE:-}" == "true" ]]; then
+  FIREBASE_VALIDATOR_ARGS+=(--allow-placeholder)
+fi
+node "$ROOT/scripts/check-firebase-config.mjs" "${FIREBASE_VALIDATOR_ARGS[@]}"
 if [[ -f "$WORK/firebase-mode" ]]; then
   FIREBASE_MODE=$(cat "$WORK/firebase-mode")
 fi
 if [[ "$FIREBASE_MODE" == "placeholder-ui-only" && "${ALLOW_PLACEHOLDER_FIREBASE:-}" != "true" ]]; then
   echo "Placeholder Firebase config requires ALLOW_PLACEHOLDER_FIREBASE=true." >&2
+  exit 2
+fi
+if [[ "${VERCEL:-}" == "1" && "$FIREBASE_MODE" != "placeholder-ui-only" && "$PREVIEW_SIGNING_READY" != "true" ]]; then
+  echo "Refusing a remote Firebase-connected build without stable preview signing. Set PREVIEW_KEYSTORE_B64, PREVIEW_STORE_PASSWORD, PREVIEW_KEY_ALIAS, and PREVIEW_KEY_PASSWORD, or build locally with a registered debug certificate." >&2
   exit 2
 fi
 
@@ -185,8 +210,16 @@ test -s "$APK"
 APKSIGNER=$(find "$SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -1)
 AAPT=$(find "$SDK_ROOT/build-tools" -type f -name aapt | sort -V | tail -1)
 ZIPALIGN=$(find "$SDK_ROOT/build-tools" -type f -name zipalign | sort -V | tail -1)
-"$APKSIGNER" verify --verbose "$APK"
+"$APKSIGNER" verify --verbose --print-certs "$APK" > "$WORK/apk-certificates.txt"
 "$ZIPALIGN" -c 4 "$APK"
+SIGNING_SHA1=$(sed -n 's/^Signer #1 certificate SHA-1 digest: //p' "$WORK/apk-certificates.txt" | head -1)
+SIGNING_SHA256=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$WORK/apk-certificates.txt" | head -1)
+if [[ -z "$SIGNING_SHA1" || -z "$SIGNING_SHA256" ]]; then
+  echo "Could not determine the APK signing certificate fingerprints." >&2
+  exit 2
+fi
+echo "[android] Signing certificate SHA-1: $SIGNING_SHA1"
+echo "[android] Signing certificate SHA-256: $SIGNING_SHA256"
 "$AAPT" dump badging "$APK" > "$WORK/apk-badging.txt"
 sed -n '1,5p' "$WORK/apk-badging.txt"
 
@@ -194,13 +227,15 @@ cp "$APK" "$ROOT/artifacts/dawam-debug.apk"
 SHA256=$(sha256sum "$ROOT/artifacts/dawam-debug.apk" | cut -d' ' -f1)
 COMMIT=${VERCEL_GIT_COMMIT_SHA:-$(git rev-parse HEAD)}
 printf '%s  %s\n' "$SHA256" 'dawam-debug.apk' > "$ROOT/artifacts/dawam-debug.apk.sha256"
-node - "$ROOT/artifacts/dawam-build-info.json" "$COMMIT" "$FIREBASE_MODE" "$SHA256" <<'NODE'
+node - "$ROOT/artifacts/dawam-build-info.json" "$COMMIT" "$FIREBASE_MODE" "$SHA256" "$SIGNING_SHA1" "$SIGNING_SHA256" "$PREVIEW_SIGNING_READY" <<'NODE'
 const fs = require('node:fs');
-const [file, commit, firebaseMode, sha256] = process.argv.slice(2);
+const [file, commit, firebaseMode, sha256, signingSha1, signingSha256, stablePreviewSigning] = process.argv.slice(2);
 fs.writeFileSync(file, JSON.stringify({
   commit,
   firebaseMode,
   sha256,
+  signingCertificate: { sha1: signingSha1, sha256: signingSha256 },
+  stablePreviewSigning: stablePreviewSigning === 'true',
   buildType: 'debug',
   installable: true,
   productionSigned: false,
@@ -225,7 +260,8 @@ if [[ -d "$ROOT/.vercel/output/static" ]]; then
 <body style="font:18px system-ui;max-width:44rem;margin:3rem auto;padding:0 1rem">
 <h1>Dawam debug APK</h1>
 <p><a href="dawam-debug.apk">Download dawam-debug.apk</a></p>
-<p>Commit: <code>$COMMIT</code><br>SHA-256: <code>$SHA256</code></p>
+<p>Commit: <code>$COMMIT</code><br>APK SHA-256: <code>$SHA256</code><br>
+Signing certificate SHA-1 (register with Firebase): <code>$SIGNING_SHA1</code></p>
 <p>Debug-signed; not production-signed. Firebase mode: <strong>$FIREBASE_MODE</strong>.</p>
 <p>$FIREBASE_NOTE Live Firebase behavior has not been tested.</p>
 </body></html>

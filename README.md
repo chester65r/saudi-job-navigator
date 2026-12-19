@@ -1,5 +1,5 @@
 
-# وظيفتي — Saudi Job Navigator (Android)
+# Dawam — Saudi Job Navigator
 
 > English first, followed by the full Arabic guide / النسخة العربية الكاملة في الأسفل.
 
@@ -7,7 +7,9 @@
 
 ## English
 
-Saudi Job Navigator is a native Android application written in Kotlin and Jetpack Compose. It helps a signed-in user search Saudi job portals, import job listings, prepare application material, and track application progress.
+Dawam contains two related implementations: a native Android application written in Kotlin and Jetpack Compose, and the Dawam web application documented below. They share product goals and design tokens but currently use different authentication/database backends; they are not represented as already unified. The native app helps a signed-in user search Saudi job portals, import job listings, prepare application material, and track application progress.
+
+See the [phased delivery checklist](docs/dawam-rollout.md) for exactly what is implemented, tested, externally configured, and still pending. Follow the [Firebase Android setup guide](docs/firebase-android-setup.md) before requesting a login-capable APK.
 
 ### Current architecture
 
@@ -39,7 +41,9 @@ The resource endpoint and deployment fields are intentionally blank: enter the e
 
 The Firebase Google Services plugin expects `app/google-services.json`. Download the configuration for application ID `com.aistudio.saudijobnav.qxkmtp` from the Firebase Console and place it at `app/google-services.json`. It is intentionally ignored by Git.
 
-The GitHub Actions build can use the `GOOGLE_SERVICES_JSON_B64` repository secret. When absent, CI generates a temporary placeholder config for compile checks only; that placeholder cannot authenticate to Firebase.
+The GitHub Actions build can use the `GOOGLE_SERVICES_JSON_B64` repository secret. When absent, CI generates a temporary placeholder config for compile checks only; that placeholder cannot authenticate to Firebase. Run `npm run check:firebase` to validate the package and web OAuth client structure without printing API keys or client IDs. Structural validation does not replace a real device OAuth/Firestore test.
+
+Remote Firebase-connected preview builds also require a stable PKCS#12 preview certificate and its private Preview environment values. The builder reports the certificate fingerprints and refuses an unstable connected remote build. See the setup guide for the one-time uninstall required when replacing the old ephemerally signed UI-only APK.
 
 #### JSearch (optional)
 
@@ -47,7 +51,7 @@ Configure live JSearch access in **AI → JSearch** using your own RapidAPI key.
 
 #### Release signing
 
-Debug builds use Gradle's standard local debug signing configuration. Release builds are signed only when all of these Gradle properties or environment variables are provided:
+Local debug builds use Gradle's standard local debug signing configuration. Remote connected previews can use the stable `PREVIEW_STORE_FILE` / `PREVIEW_KEYSTORE_B64` flow documented in the Firebase guide; preview signing is not production signing. Release builds are signed only when all of these Gradle properties or environment variables are provided:
 
 - `RELEASE_STORE_FILE`
 - `RELEASE_STORE_PASSWORD`
@@ -95,6 +99,7 @@ The Android application prepares content and opens the official application dest
 ### Development notes
 
 - Run web unit tests, lint, and type checking with `npm test`, `npm run lint`, and `npm run typecheck`.
+- Run `npm run check:native-design` to compare native and web design tokens and verify bundled font/license contracts. Run `npm run check:firebase` when the real ignored Firebase file is present.
 - Run both embedded-database modes with `npm run check:pglite`.
 - Run the disposable real-PostgreSQL suite with `npm run check:postgres`. It creates and removes its own cluster; no external database is read or modified.
 - Install Playwright Chromium with `npx playwright install chromium`, then run `npm run check:postgres:browser` and `npm run test:e2e`. The first command additionally checks signed-in Alice/Bob workspace isolation in Chromium using manual fixtures, not Google OAuth. `CHROME_PATH` can select an existing Chromium binary.
@@ -110,7 +115,7 @@ The Android application prepares content and opens the official application dest
 
 ## العربية
 
-وظيفتي (Saudi Job Navigator) هو تطبيق أندرويد أصيغ مكتوب بلغة Kotlin مع Jetpack Compose. يساعد المستخدم المسجّل الدخول على البحث في بوابات التوظيف السعودية، واستيراد إعلانات الوظائف، وتجهيز مواد التقديم، ومتابعة حالة كل طلب.
+دوام (Dawam) يتضمن تطبيق أندرويد أصليًا مكتوبًا بلغة Kotlin مع Jetpack Compose، وتطبيق ويب موضحًا في القسم الإنجليزي. يشتركان في أهداف المنتج ورموز التصميم لكنهما يستخدمان حاليًا مصادقة وقاعدتي بيانات مختلفتين، ولا يُقدَّمان على أنهما موحّدان بالفعل. يساعد تطبيق أندرويد المستخدم المسجّل الدخول على البحث في بوابات التوظيف السعودية، واستيراد إعلانات الوظائف، وتجهيز مواد التقديم، ومتابعة حالة كل طلب.
 
 ### البنية الحالية
 

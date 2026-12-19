@@ -75,6 +75,7 @@ import com.example.ai.FoundrySettingsStore
 import com.example.ai.GeminiJobCoach
 import com.example.ai.JobIntelligenceRouter
 import com.example.auth.authStateFlow
+import com.example.auth.firebaseConfigIssue
 import com.example.auth.signOut
 import com.example.data.FirestoreRepository
 import com.example.data.JobSearchClient
@@ -91,7 +92,7 @@ import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ResultsScreen
 import com.example.ui.screens.StartScreen
-import com.example.ui.theme.WazifatiTheme
+import com.example.ui.theme.DawamTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -154,7 +155,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            WazifatiTheme {
+            DawamTheme {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     AppContent(
                         pendingSharedText = sharedJobText.asStateFlow(),
@@ -189,6 +190,8 @@ private fun AppContent(
     pendingSharedText: StateFlow<String?>,
     onConsumeSharedText: () -> Unit
 ) {
+    val context = LocalContext.current
+    val configIssue = remember(context) { firebaseConfigIssue(context) }
     val auth = Firebase.auth
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
@@ -205,7 +208,9 @@ private fun AppContent(
         previousUserId.value = user?.uid
     }
 
-    if (user == null) {
+    if (configIssue != null || user == null) {
+        // Never open a private workspace with placeholder or incomplete Firebase
+        // configuration, even if an old SDK session is still cached on device.
         AuthScreen(onAuthSuccess = {})
     } else if (accountChanging) {
         // Do not compose the new account's ViewModel with the previous account's
@@ -241,7 +246,7 @@ private fun AppContent(
                     }
                 }
             )
-            WazifatiApp(
+            DawamApp(
                 viewModel = viewModel,
                 currentUserId = uid,
                 pendingSharedText = pendingSharedText,
@@ -252,7 +257,7 @@ private fun AppContent(
 }
 
 @Composable
-private fun WazifatiApp(
+private fun DawamApp(
     viewModel: MainViewModel,
     currentUserId: String,
     pendingSharedText: StateFlow<String?>,

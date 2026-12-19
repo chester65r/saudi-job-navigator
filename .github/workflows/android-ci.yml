@@ -47,6 +47,14 @@ jobs:
       - name: Install Firestore rules test dependencies
         run: npm ci
 
+      - name: Run web and native design regression checks
+        run: |
+          npm test
+          npm run typecheck
+          npm run lint
+          npm run check:auth
+          npm run check:native-design
+
       - name: Run Firestore security rules tests
         run: npm run test:firestore
 
@@ -56,13 +64,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Configure Firebase file for build
+      - name: Validate Firebase file for compile-only Android build
         env:
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: |
           if [ -n "${GOOGLE_SERVICES_JSON_B64}" ]; then
             printf '%s' "${GOOGLE_SERVICES_JSON_B64}" | base64 --decode > app/google-services.json
-            echo "Firebase config loaded from repository secret."
+            node scripts/check-firebase-config.mjs app/google-services.json
+            echo "Real Firebase config structure loaded from repository secret; live OAuth/Firestore is not tested by this job."
           else
             cat > app/google-services.json <<'JSON'
           {
@@ -100,8 +109,15 @@ jobs:
             "configuration_version": "1"
           }
           JSON
-            echo "::warning::Using a temporary placeholder Firebase config. This verifies compilation only, not Firebase connectivity."
+            node scripts/check-firebase-config.mjs app/google-services.json --allow-placeholder
+            echo "::warning::UI-only placeholder: this verifies compilation and local unit tests only, not Google OAuth or Firestore connectivity."
           fi
 
       - name: Run Android unit tests and assemble debug APK
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Verify APK signature and report its ephemeral CI certificate
+        run: |
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -1)
+          "${APKSIGNER}" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
+          echo "::notice::CI uses an ephemeral debug certificate. Do not register this fingerprint for preview login; no physical-device or live Firebase test ran."
