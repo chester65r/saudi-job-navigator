@@ -129,9 +129,15 @@ describe("preview host policy", () => {
       "?",
       "preview.grok.mil?",
       "*.grok.mil?",
+      "*.example.org:*",
+      "*.example.org:?",
+      "jobs.example.com:*",
+      "jobs.example.com:?",
     ]) {
       assert.equal(excludesSharedPathPreviewOrigins(pattern), false, pattern);
     }
+    assert.equal(excludesSharedPathPreviewOrigins("*.example.org:443"), true);
+    assert.equal(excludesSharedPathPreviewOrigins("*.grok.mil:443"), false);
     assert.throws(() => configuredAuthHostPatterns("*"), /Invalid/);
     assert.throws(() => configuredAuthHostPatterns("*:443"), /Invalid/);
   });

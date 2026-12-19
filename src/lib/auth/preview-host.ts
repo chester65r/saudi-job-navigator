@@ -147,11 +147,22 @@ export function configuredAuthHostPatterns(
  * Keep unrelated custom-domain wildcards intact for legitimate deployments.
  */
 export function excludesSharedPathPreviewOrigins(pattern: string): boolean {
-  const hostname = normalizePreviewHostname(pattern.split(":", 1)[0] ?? "");
-  // Only the leading *.suffix form accepted by configuredAuthHostPatterns can
-  // be evaluated safely. Bare/embedded wildcards fail closed, including `*:443`.
-  if (/[*?]/.test(hostname) &&
-    !/^\*\.[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(hostname)) {
+  if (typeof pattern !== "string") return false;
+  let normalizedPattern: string;
+  try {
+    const parsed = configuredAuthHostPatterns(pattern);
+    if (parsed.length !== 1) return false;
+    normalizedPattern = parsed[0]!;
+  } catch {
+    // Direct callers must fail closed too; the normal configuration path
+    // intentionally throws for invalid entries before reaching this filter.
+    return false;
+  }
+  const hostname = normalizePreviewHostname(normalizedPattern.split(":", 1)[0] ?? "");
+  // Keep this guard even though the parser currently enforces the same form:
+  // only a leading *.suffix wildcard can be evaluated safely, never a bare or
+  // embedded wildcard (including wildcard ports such as `*.example.org:*`).
+  if (/[*?]/.test(normalizedPattern) && !normalizedPattern.startsWith("*.")) {
     return false;
   }
   return !SHARED_PATH_PREVIEW_HOSTS.some((host) =>
