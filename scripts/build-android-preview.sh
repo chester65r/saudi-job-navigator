@@ -67,10 +67,26 @@ if [[ ! -x "$GRADLE_HOME/bin/gradle" ]]; then
 fi
 
 CMDLINE_TOOLS_ARCHIVE=$WORK/commandlinetools-linux.zip
-CMDLINE_TOOLS_URL='https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip'
+CMDLINE_TOOLS_FILENAME='commandlinetools-linux-15859902_latest.zip'
+CMDLINE_TOOLS_URL="https://dl.google.com/android/repository/$CMDLINE_TOOLS_FILENAME"
+CMDLINE_TOOLS_METADATA=$WORK/android-repository2-3.xml
 if [[ ! -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]]; then
   echo "[android] Downloading Android command-line tools"
   fetch "$CMDLINE_TOOLS_URL" "$CMDLINE_TOOLS_ARCHIVE"
+  fetch 'https://dl.google.com/android/repository/repository2-3.xml' "$CMDLINE_TOOLS_METADATA"
+  CMDLINE_TOOLS_SHA256=$(node - "$CMDLINE_TOOLS_METADATA" "$CMDLINE_TOOLS_FILENAME" <<'NODE'
+const fs = require('node:fs');
+const [metadataFile, filename] = process.argv.slice(2);
+const xml = fs.readFileSync(metadataFile, 'utf8');
+const archives = xml.match(/<complete>[\s\S]*?<\/complete>/g) || [];
+const archive = archives.find((entry) => entry.includes(`<url>${filename}</url>`));
+const checksum = archive?.match(/<checksum>([a-f0-9]{64})<\/checksum>/)?.[1];
+if (!checksum) throw new Error(`Official SDK metadata has no SHA-256 for ${filename}`);
+process.stdout.write(checksum);
+NODE
+)
+  echo "[android] Verifying command-line tools SHA-256: $CMDLINE_TOOLS_SHA256"
+  verify_sha256 "$CMDLINE_TOOLS_SHA256" "$CMDLINE_TOOLS_ARCHIVE"
   unzip -t "$CMDLINE_TOOLS_ARCHIVE" >/dev/null
   rm -rf "$SDK_ROOT/cmdline-tools/latest" "$WORK/cmdline-tools-unpacked"
   mkdir -p "$SDK_ROOT/cmdline-tools/latest" "$WORK/cmdline-tools-unpacked"
@@ -83,7 +99,14 @@ export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
 
 if [[ ! -f "$SDK_ROOT/platforms/android-36/android.jar" || ! -x "$SDK_ROOT/build-tools/36.1.0/apksigner" ]]; then
   echo "[android] Accepting SDK licenses and installing API 36"
-  yes | sdkmanager --licenses >/dev/null
+  # With pipefail, yes normally exits 141 when sdkmanager closes the pipe.
+  # Inspect sdkmanager's own status instead of treating that expected SIGPIPE as failure.
+  license_status=0
+  yes | sdkmanager --licenses >/dev/null || license_status=${PIPESTATUS[1]}
+  if (( license_status != 0 )); then
+    echo "Android SDK license acceptance failed with status $license_status" >&2
+    exit "$license_status"
+  fi
   sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.1.0"
 fi
 
