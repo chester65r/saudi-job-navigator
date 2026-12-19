@@ -100,6 +100,7 @@ The Android application prepares content and opens the official application dest
 - Install Playwright Chromium with `npx playwright install chromium`, then run `npm run check:postgres:browser` and `npm run test:e2e`. The first command additionally checks signed-in Alice/Bob workspace isolation in Chromium using manual fixtures, not Google OAuth. `CHROME_PATH` can select an existing Chromium binary.
 - Run the Firestore rules suite with `npm ci && npm run test:firestore` (requires JDK 17 for the official emulator).
 - Run Android checks with `./gradlew :app:testDebugUnitTest :app:assembleDebug`.
+- On a Linux x86_64 builder, `bash scripts/build-android-preview.sh` runs the debug tests, assembles and signature-checks an APK, and writes it to the ignored `artifacts/` directory. Provide the real `app/google-services.json` or `GOOGLE_SERVICES_JSON_B64`. `ALLOW_PLACEHOLDER_FIREBASE=true` explicitly creates a UI-only debug build; placeholder Firebase sign-in and Firestore do not work. The script refuses production deployments.
 - Build the standalone Node image with `docker build -t dawam-local .`. For an explicit local demo only, run `docker run --rm -p 8080:8080 -e VITE_AUTH_ENABLED=false dawam-local`; do not expose auth-disabled mode as a multi-user deployment. The image uses Nitro's `node-server` preset and installs production dependencies for its startup migrator.
 - Keep personal contact details in the user's private profile, not in source code.
 - Never commit API keys, Firebase configuration, signing keys, or local environment files.
@@ -184,6 +185,7 @@ python3 -m unittest -v test_career_ops.py test_chimera_job_pipeline.py test_chim
 - ثبّت Chromium بأمر `npx playwright install chromium`، ثم شغّل `npm run check:postgres:browser` و`npm run test:e2e`. يتحقّق الأمر الأول أيضاً في المتصفح من عزل ملفي Alice وBob بجلسات اختبار موقّعة يدوياً، وليس عبر Google OAuth.
 - شغّل اختبارات قواعد Firestore بأمر `npm ci && npm run test:firestore` (يتطلب JDK 17 للمحاكي الرسمي).
 - شغّل فحوصات أندرويد بأمر `./gradlew :app:testDebugUnitTest :app:assembleDebug`.
+- على بيئة بناء Linux x86_64 يشغّل الأمر `bash scripts/build-android-preview.sh` اختبارات debug وينشئ APK ويتحقّق من توقيعه داخل مجلد `artifacts/` المتجاهل. قدّم ملف `app/google-services.json` الحقيقي أو `GOOGLE_SERVICES_JSON_B64`. ويُنشئ `ALLOW_PLACEHOLDER_FIREBASE=true` نسخة debug للواجهة فقط؛ ولا يعمل تسجيل الدخول أو Firestore بالإعدادات المؤقتة. يرفض السكربت deployments الخاصة بالإنتاج.
 - ابنِ صورة Node المستقلة بأمر `docker build -t dawam-local .`. وللعرض المحلي الصريح فقط شغّلها بأمر `docker run --rm -p 8080:8080 -e VITE_AUTH_ENABLED=false dawam-local`؛ لا تكشف وضع المصادقة المعطّل كتطبيق متعدد المستخدمين. تستخدم الصورة إعداد Nitro ‏`node-server` وتثبّت اعتماديات التشغيل لترحيل قاعدة البيانات عند البدء.
 - أبقِ بيانات التواصل الشخصية في ملف المستخدم الخاص، وليس في الشيفرة المصدرية.
 - لا ترفع أبدًا مفاتيح API أو إعدادات Firebase أو مفاتيح التوقيع أو ملفات البيئة المحلية.
