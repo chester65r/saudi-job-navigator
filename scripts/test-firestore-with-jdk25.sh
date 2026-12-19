@@ -11,13 +11,18 @@ if [[ "$(uname -s)" != "Linux" || "$(uname -m)" != "x86_64" ]]; then
   exit 2
 fi
 
-WORK=${ANDROID_BUILD_WORK_DIR:-/tmp/dawam-android-builder}
+WORK=${ANDROID_BUILD_WORK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/dawam-android-builder}
 JDK_HOME=$WORK/jdk-25
 JDK_ARCHIVE=$WORK/temurin25.tar.gz
 JDK_URL='https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz'
 # SHA-256 published in the official Adoptium release asset metadata.
 JDK_SHA256='760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0'
-mkdir -p "$WORK"
+(umask 077; mkdir -p "$WORK")
+if [[ -L "$WORK" || ! -d "$WORK" || "$(stat -c '%u' "$WORK")" != "$(id -u)" ]]; then
+  echo "Refusing work directory $WORK: it must be a real directory owned by the current user." >&2
+  exit 1
+fi
+chmod 700 "$WORK"
 
 if [[ ! -x "$JDK_HOME/bin/java" ]]; then
   echo "[firestore] Downloading Temurin JDK 25.0.5.1"

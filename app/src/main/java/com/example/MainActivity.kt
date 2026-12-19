@@ -485,11 +485,6 @@ private fun DawamApp(
                                     viewModel.enqueueApplication(app)
                                 },
                                 onOpenListingInAppBrowser = { app ->
-                                    val letter = JobNavigatorCatalog.coverLetter(
-                                        role = app.role,
-                                        company = app.company.ifBlank { null },
-                                        userProfile = userProfile
-                                    )
                                     viewModel.recordPortalOpened(
                                         role = app.role,
                                         sourceName = app.company.ifBlank { app.source },
@@ -498,9 +493,7 @@ private fun DawamApp(
                                     )
                                     ExternalActions.openInAppBrowser(
                                         context = context,
-                                        url = app.url,
-                                        coverLetterToAttach = letter,
-                                        userProfile = userProfile
+                                        url = app.url
                                     )
                                 },
                                 onAnalyzePipeline = viewModel::analyzePipeline,

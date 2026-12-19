@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   createNativeDesignReport,
@@ -69,4 +70,25 @@ test("rejects missing font licenses and non-square shapes", () => {
   assert.equal(report.ok, false);
   assert.match(report.errors.join(" "), /Font license is missing/);
   assert.match(report.errors.join(" "), /medium shape must be square/);
+});
+
+test("external browser intents are package-pinned and carry no private copy actions", () => {
+  const source = readFileSync(
+    new URL("../app/src/main/java/com/example/ui/ExternalActions.kt", import.meta.url),
+    "utf8",
+  );
+  assert.match(source, /val browserPackage = CustomTabsClient\.getPackageName\(context, null\)/);
+  assert.match(source, /customTabsIntent\.intent\.setPackage\(browserPackage\)/);
+  for (const forbidden of [
+    "PendingIntent",
+    "setActionButton",
+    "addMenuItem",
+    "coverLetterToAttach",
+    "userProfile",
+    "EXTRA_COPY_TEXT",
+  ]) {
+    assert.ok(!source.includes(forbidden), `ExternalActions.kt must not contain ${forbidden}`);
+  }
+  const manifest = readFileSync(new URL("../app/src/main/AndroidManifest.xml", import.meta.url), "utf8");
+  assert.ok(!manifest.includes("CopyCoverLetterReceiver"));
 });

@@ -24,11 +24,17 @@ if [[ "${VERCEL_ENV:-}" == "production" || "${VERCEL_TARGET:-}" == "production" 
   exit 2
 fi
 
-WORK=${ANDROID_BUILD_WORK_DIR:-/tmp/dawam-android-builder}
+WORK=${ANDROID_BUILD_WORK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/dawam-android-builder}
 SDK_ROOT=${ANDROID_HOME:-$WORK/android-sdk}
 JDK_HOME=$WORK/jdk-17
 GRADLE_HOME=$WORK/gradle-9.3.1
-mkdir -p "$WORK" "$SDK_ROOT" "$ROOT/artifacts"
+(umask 077; mkdir -p "$WORK")
+if [[ -L "$WORK" || ! -d "$WORK" || "$(stat -c '%u' "$WORK")" != "$(id -u)" ]]; then
+  echo "Refusing work directory $WORK: it must be a real directory owned by the current user." >&2
+  exit 1
+fi
+chmod 700 "$WORK"
+mkdir -p "$SDK_ROOT" "$ROOT/artifacts"
 
 fetch() {
   local url=$1 destination=$2

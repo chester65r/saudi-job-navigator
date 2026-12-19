@@ -140,9 +140,7 @@ fun ResultsScreen(
         ExternalActions.copyToClipboard(context, "Cover Letter", letter)
         ExternalActions.openInAppBrowser(
             context = context,
-            url = task.url,
-            coverLetterToAttach = letter,
-            userProfile = userProfile
+            url = task.url
         )
         onTaskOpened(task.key, task.role, task.source.name, task.url)
     }
@@ -504,17 +502,10 @@ fun ResultsScreen(
                     feedState = liveJobFeedState,
                     onFetchLiveJobs = onFetchLiveJobs,
                     onOpenListingInBrowser = { listing ->
-                        val letter = JobNavigatorCatalog.coverLetter(
-                            role = listing.title,
-                            company = listing.company,
-                            userProfile = userProfile
-                        )
                         onRecordPortalOpened(listing.title, listing.company, listing.applyUrl)
                         ExternalActions.openInAppBrowser(
                             context = context,
-                            url = listing.applyUrl,
-                            coverLetterToAttach = letter,
-                            userProfile = userProfile
+                            url = listing.applyUrl
                         )
                     },
                     onSaveAndQueueListing = { listing ->

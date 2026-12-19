@@ -52,7 +52,7 @@ jobs:
           npm test
           npm run typecheck
           npm run lint
-          npm run check:auth
+          npm run check:auth:ci
           npm run check:native-design
 
       - name: Set up Android SDK

@@ -127,7 +127,11 @@ bash scripts/test-firestore-with-jdk25.sh
 RUN_FIRESTORE_TESTS=true bash scripts/build-android-preview.sh
 ```
 
-The emulator uses the local demo project and named-database rules target; it does not test hosted Firestore, OAuth, App Check, or a physical device.
+`firestore.test.cjs` refuses a missing or `(default)` database, reads the exact ID from `firebase.json`, verifies that it matches Android's `firestore_database_id`, selects it explicitly with modular `getFirestore(app, databaseId)`, and clears that same named database. The run must confirm that the emulator accepts this named target. A result from the older `RulesTestContext.firestore()` helper is not sufficient: `@firebase/rules-unit-testing@6.0.0` uses the compat default database and hardcodes `(default)` in `clearFirestore()`.
+
+Both tool runners default to `${XDG_CACHE_HOME:-$HOME/.cache}/dawam-android-builder`, force mode `0700`, and reject symlinks or directories owned by another user. If overriding `ANDROID_BUILD_WORK_DIR`, choose a private current-user directory rather than a shared `/tmp` path.
+
+The emulator uses the local demo project; it does not test hosted Firestore, OAuth, App Check, or a physical device.
 
 Official references: [manage databases](https://firebase.google.com/docs/firestore/manage-databases) and [Firestore security rules](https://firebase.google.com/docs/firestore/security/get-started).
 
