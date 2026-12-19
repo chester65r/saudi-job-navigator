@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
-import { getRequest } from "@tanstack/react-start/server";
 import {
   assertSameSiteRequest,
   CrossSiteRequestError,
 } from "../auth/isolation.server.ts";
+import {
+  MissingRequestContextError,
+  tryGetRequestContext,
+} from "../auth/request-context.server.ts";
 import { env, isWorkspacePreview } from "../env.server.ts";
 import { assertAppDataServerOnly } from "./server-only.ts";
 import {
@@ -67,11 +70,7 @@ function connectorsBaseFor(publicHost: string | null): string | null {
 }
 
 function tryGetRequest(): Request | null {
-  try {
-    return getRequest() ?? null;
-  } catch {
-    return null;
-  }
+  return tryGetRequestContext();
 }
 
 function inboundContext(): InboundContext {
@@ -304,10 +303,13 @@ function crossSiteBlockedResult(): CallToolResult | null {
     assertSameSiteRequest();
     return null;
   } catch (e) {
-    if (e instanceof CrossSiteRequestError) {
+    if (
+      e instanceof CrossSiteRequestError ||
+      e instanceof MissingRequestContextError
+    ) {
       return { ok: false, data: null, errorMessage: e.message };
     }
-    return null;
+    throw e;
   }
 }
 

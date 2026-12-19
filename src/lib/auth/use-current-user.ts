@@ -1,10 +1,7 @@
 import { useMemo } from "react";
-import {
-  authClient,
-  authEnabled,
-  authOriginAllowed,
-  devFallbackAllowed,
-} from "./client";
+import { authClient, browserAuthPolicy } from "./client";
+import { useAuthStatusState } from "./auth-status-context";
+import { resolveUserForAuthStatus } from "./sign-in-gate";
 
 /** Normalized user shape used across the app, auth on or off. */
 export type AppUser = {
@@ -39,18 +36,10 @@ export type CurrentUserState = {
   isPending: boolean;
 };
 
-const DEV_STATE: CurrentUserState = { user: DEV_USER, isPending: false };
-const SIGNED_OUT_STATE: CurrentUserState = { user: null, isPending: false };
-
 /**
- * Current user + loading state. Same behavior in live preview and when deployed:
- *   - Auth enabled -> the real signed-in user; `user` is `null` while
- *                            the session resolves (`isPending: true`) and when
- *                            signed out (`isPending: false`). Session comes from
- *                            Better Auth `useSession()` → `/api/auth/get-session`
- *                            (cookie when deployed; bearer in live preview).
- *   - Auth disabled on an eligible origin -> `DEV_USER`, never pending.
- *   - Shared path origin or missing browser hostname -> signed out, never pending.
+ * Current user + loading state. SSR and the first hydration render are pending.
+ * A real session is returned only after public status resolves; DEV_USER additionally
+ * requires matching auth-off flags and explicit server fallback approval.
  *
  * Protect a route by waiting out `isPending` before acting on `user` —
  * redirecting on `user: null` alone bounces signed-in visitors to sign-in on
@@ -60,19 +49,20 @@ const SIGNED_OUT_STATE: CurrentUserState = { user: null, isPending: false };
  *   const { user, isPending } = useCurrentUserState();
  *   if (isPending) return null;              // still resolving — don't redirect yet
  *   if (!user) return <RedirectToSignIn />;  // definitely signed out
- *
- * The auth policy is module-level and fixed at load, so the guarded hook call
- * keeps a stable hook order across every render of a given component.
  */
 export function useCurrentUserState(): CurrentUserState {
-  // These module-level policies are constant for the app's lifetime. A shared
-  // path origin is signed out even when the build flag explicitly disables auth;
-  // only an eligible origin may use DEV_STATE.
-  if (!authOriginAllowed) return SIGNED_OUT_STATE;
-  if (devFallbackAllowed) return DEV_STATE;
-  if (!authEnabled) return SIGNED_OUT_STATE;
-  // eslint-disable-next-line react-hooks/rules-of-hooks -- auth policy is constant for the app's lifetime
-  return useSessionUserState();
+  // Always call the session hook so SSR, hydration, and policy changes preserve
+  // hook order. Its request hook independently blocks ineligible browser origins.
+  const sessionState = useSessionUserState();
+  const { loading, status, error } = useAuthStatusState();
+  return resolveUserForAuthStatus({
+    statusLoading: loading,
+    statusError: error,
+    status,
+    browserPolicy: browserAuthPolicy,
+    sessionState,
+    devUser: DEV_USER,
+  });
 }
 
 function useSessionUserState(): CurrentUserState {

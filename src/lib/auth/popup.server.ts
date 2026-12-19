@@ -17,7 +17,7 @@
  * `client.ts` (`signIn` → `openSignInPopup`).
  */
 import { AUTH_PATH_PREFIX, authForRequest, SESSION_TOKEN_COOKIE } from "./server";
-import { rejectInvalidAuthRequest } from "./request-host.server";
+import { canonicalizeAuthRequest } from "./request-host.server";
 import { matchAuthRequest } from "./auth-url";
 
 /** Message shape the popup posts to the opener (must match `client.ts`). */
@@ -31,9 +31,16 @@ type PopupMessage = {
  * Handle `GET /auth/popup`. Invoked by the Vite `authPopupPlugin` (dev / live
  * preview). Do not re-export this from a React route file.
  */
-export async function handleAuthPopupRequest(request: Request): Promise<Response> {
-  const rejected = rejectInvalidAuthRequest(request);
-  if (rejected) return rejected;
+export async function handleAuthPopupRequest(rawRequest: Request): Promise<Response> {
+  // Also protect direct callers; the main dispatcher canonicalizes before this
+  // handler, and repeating the idempotent handoff keeps this export fail-closed.
+  const request = canonicalizeAuthRequest(rawRequest);
+  if (!request) {
+    return new Response("Forbidden", {
+      status: 403,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  }
   if (request.method.toUpperCase() !== "GET") {
     return new Response("Method Not Allowed", {
       status: 405,

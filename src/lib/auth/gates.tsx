@@ -1,7 +1,6 @@
 import {
   createContext,
   useContext,
-  useEffect,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -10,16 +9,14 @@ import { Navigate } from "@tanstack/react-router";
 import {
   AUTH_ORIGIN_BLOCKED_MESSAGE,
   authEnabled,
-  authExplicitlyDisabled,
   authOriginAllowed,
-  devFallbackAllowed,
   signIn,
   signOut,
 } from "./client";
 import { hasGateSessionMarker } from "./gate-session-marker";
 import { resolveAuthConfiguration, resolveSignInGateState } from "./sign-in-gate";
 import { useCurrentUser, useCurrentUserState } from "./use-current-user";
-import { getAuthStatus } from "./status";
+import { useAuthStatusState } from "./auth-status-context";
 import type { GrokProvider } from "./providers";
 
 type AuthConfiguration = {
@@ -27,6 +24,7 @@ type AuthConfiguration = {
   configured: boolean;
   devFallbackBlocked: boolean;
   authOriginAllowed: boolean;
+  statusError: boolean;
   providers: readonly GrokProvider[];
 };
 
@@ -35,6 +33,7 @@ const AuthConfigurationContext = createContext<AuthConfiguration>({
   configured: false,
   devFallbackBlocked: false,
   authOriginAllowed,
+  statusError: false,
   providers: [],
 });
 
@@ -101,60 +100,57 @@ export function SignInGate({
   fallback?: ReactNode;
 }) {
   const { user, isPending } = useCurrentUserState();
-  const [configuration, setConfiguration] = useState<AuthConfiguration>({
-    loading: true,
-    configured: false,
-    devFallbackBlocked: false,
-    authOriginAllowed,
-    providers: [],
-  });
-  useEffect(() => {
-    // Do not call even the public status function from a shared origin. Direct
-    // callers are still protected by the status handler's server-side guard.
-    if (!authOriginAllowed) {
-      setConfiguration({
-        loading: false,
-        configured: false,
-        devFallbackBlocked: false,
-        authOriginAllowed: false,
-        providers: [],
-      });
-      return;
-    }
-    let cancelled = false;
-    void getAuthStatus().then(
-      (status) => {
-        if (!cancelled) {
-          const resolved = resolveAuthConfiguration(status);
-          setConfiguration({
-            loading: false,
-            ...resolved,
-            authOriginAllowed: authOriginAllowed && resolved.authOriginAllowed,
-            providers: status.providers,
-          });
-        }
-      },
-      () => {
-        if (!cancelled) {
-          setConfiguration({
-            loading: false,
-            configured: false,
-            devFallbackBlocked: authExplicitlyDisabled && !devFallbackAllowed,
-            authOriginAllowed,
-            providers: [],
-          });
-        }
-      },
-    );
-    return () => {
-      cancelled = true;
+  const authStatus = useAuthStatusState();
+  let configuration: AuthConfiguration;
+  if (authStatus.loading) {
+    configuration = {
+      loading: true,
+      configured: false,
+      devFallbackBlocked: false,
+      authOriginAllowed,
+      statusError: false,
+      providers: [],
     };
-  }, []);
+  } else if (!authOriginAllowed) {
+    configuration = {
+      loading: false,
+      configured: false,
+      devFallbackBlocked: false,
+      authOriginAllowed: false,
+      statusError: false,
+      providers: [],
+    };
+  } else if (authStatus.error || !authStatus.status) {
+    configuration = {
+      loading: false,
+      configured: false,
+      devFallbackBlocked: false,
+      authOriginAllowed: false,
+      statusError: true,
+      providers: [],
+    };
+  } else {
+    const resolved = resolveAuthConfiguration(authStatus.status);
+    const originAllowed = authOriginAllowed && resolved.authOriginAllowed;
+    configuration = {
+      loading: false,
+      ...resolved,
+      authOriginAllowed: originAllowed,
+      statusError: false,
+      providers: originAllowed ? authStatus.status.providers : [],
+    };
+  }
 
   const state = resolveSignInGateState({ isPending, hasUser: user !== null });
   let content: ReactNode = null;
   if (!configuration.loading && state !== "pending") {
-    if (!configuration.authOriginAllowed) {
+    if (configuration.statusError) {
+      content = (
+        <AuthNotice title="Sign-in status is unavailable">
+          The server could not verify this origin. Reload to try again; protected data and the development identity remain unavailable.
+        </AuthNotice>
+      );
+    } else if (!configuration.authOriginAllowed) {
       content = <AuthNotice title="Sign-in is unavailable here">{AUTH_ORIGIN_BLOCKED_MESSAGE}</AuthNotice>;
     } else if (
       configuration.devFallbackBlocked ||

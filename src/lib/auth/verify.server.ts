@@ -1,6 +1,9 @@
-import { getRequest } from "@tanstack/react-start/server";
+import { tryGetRequestContext } from "./request-context.server.ts";
 import { gateIdentityEnabled } from "./gate-identity.server";
-import { assertAllowedAuthRequest } from "./request-host.server";
+import {
+  assertAllowedAuthRequest,
+  requireCanonicalAuthRequest,
+} from "./request-host.server";
 import { auth, authConfigured } from "./server";
 
 /**
@@ -58,18 +61,24 @@ export type VerifiedUser = { id: string; email: string | null };
 export async function getSessionUser(
   bearerToken?: string,
 ): Promise<VerifiedUser | null> {
-  const request = getRequest();
+  const request = tryGetRequestContext();
+  if (!request) return null;
   // Server functions do not pass through /api/auth. Apply the same origin
   // policy before reading either a cookie or a caller-supplied bearer token.
-  if (request) assertAllowedAuthRequest(request);
+  const canonical = requireCanonicalAuthRequest(request);
   if (!authConfigured && !gateIdentityEnabled()) return null;
-  if (!request) return null;
-  let headers = request.headers;
   if (bearerToken) {
-    headers = new Headers(request.headers);
-    headers.set("Authorization", `Bearer ${bearerToken}`);
+    canonical.headers.set("Authorization", `Bearer ${bearerToken}`);
   }
-  const session = await auth.api.getSession({ headers });
+  // Supplying the Request lets Better Auth use the validated public URL when
+  // raw proxy Host syntax is not accepted by its own header validator. Keep
+  // the direct API's data return rather than switching it to Response mode.
+  const sessionInput = {
+    headers: canonical.headers,
+    request: canonical,
+    asResponse: false as const,
+  };
+  const session = await auth.api.getSession(sessionInput);
   if (!session?.user) return null;
   return { id: session.user.id, email: session.user.email ?? null };
 }
@@ -87,10 +96,11 @@ export async function getSessionUser(
  *   request origin; a missing request context fails closed.
  */
 export async function requireUserId(bearerToken?: string): Promise<string> {
-  const request = getRequest();
+  const request = tryGetRequestContext();
   // This check must precede the auth-off branch: otherwise a shared preview
   // origin could obtain the development identity without a session lookup.
-  if (request) assertAllowedAuthRequest(request);
+  if (!request) throw new UnauthorizedError();
+  assertAllowedAuthRequest(request);
   if (!authConfigured && !gateIdentityEnabled()) {
     if (databaseConfigured) {
       throw new Error(
@@ -98,7 +108,6 @@ export async function requireUserId(bearerToken?: string): Promise<string> {
           "refusing to fall back to the shared dev user against a real database.",
       );
     }
-    if (!request) throw new UnauthorizedError();
     return DEV_USER_ID;
   }
   const user = await getSessionUser(bearerToken);

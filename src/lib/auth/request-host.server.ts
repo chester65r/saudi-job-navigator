@@ -1,38 +1,21 @@
-import { matchesHostPattern } from "better-auth";
 import {
-  isE2BPreviewHostname,
-  isExpectedSandboxHostname,
+  createPublicAuthHostPolicy,
+  isAllowedSandboxHostname,
+  isLoopbackAuthHostname,
+  matchesAuthHostPattern,
+  normalizeAuthHost,
+} from "./host-policy.ts";
+import {
   isSharedPathPreviewHostname,
   sandboxPreviewHostname,
 } from "./preview-host.ts";
-import { PREVIEW_ALLOWED_HOSTS } from "./preview.ts";
-
-const LOOPBACK_HOSTS = ["localhost:*", "127.0.0.1:*", "[::1]:*"];
-
-function isLoopbackHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return host === "localhost" || host === "127.0.0.1" || host === "::1";
-}
-
-function configuredBaseHost(): string[] {
-  const value = process.env.BETTER_AUTH_URL?.trim();
-  if (!value) return [];
-  try {
-    const url = new URL(value);
-    return url.host ? [url.host] : [];
-  } catch {
-    return [];
-  }
-}
 
 function defaultAllowedHosts(sandboxId = process.env.E2B_SANDBOX_ID): string[] {
-  const exactSandboxHost = sandboxPreviewHostname(sandboxId);
-  return [...new Set([
-    ...PREVIEW_ALLOWED_HOSTS,
-    ...(exactSandboxHost ? [exactSandboxHost] : []),
-    ...LOOPBACK_HOSTS,
-    ...configuredBaseHost(),
-  ])];
+  return createPublicAuthHostPolicy({
+    sandboxId,
+    allowedHosts: process.env.BETTER_AUTH_ALLOWED_HOSTS,
+    baseURL: process.env.BETTER_AUTH_URL,
+  }).allowedHosts;
 }
 
 /** Forwarded headers are opt-in so direct clients cannot spoof a public host. */
@@ -57,6 +40,9 @@ function parseHttpHost(host: string | undefined, protocol: string): URL | null {
   ) {
     return null;
   }
+  // Validate the raw authority before URL parsing can normalize away
+  // percent-encoding or legacy numeric-IP spellings.
+  if (!normalizeAuthHost(host, protocol)) return null;
   try {
     const parsed = new URL(`${protocol}://${host}`);
     if (parsed.username || parsed.password || parsed.pathname !== "/") return null;
@@ -67,7 +53,7 @@ function parseHttpHost(host: string | undefined, protocol: string): URL | null {
 }
 
 function comparableHost(url: URL): string {
-  return url.host.toLowerCase().replace(/\.$/, "");
+  return normalizeAuthHost(url.host, url.protocol) ?? "";
 }
 
 /**
@@ -83,6 +69,8 @@ export function allowedAuthRequestOrigin(
   sandboxId = process.env.E2B_SANDBOX_ID,
 ): string | null {
   const requestURL = new URL(request.url);
+  const requestProtocol = requestURL.protocol.slice(0, -1);
+  if (!normalizeAuthHost(requestURL.host, requestProtocol)) return null;
   const forwardedHost = request.headers.get("x-forwarded-host")?.trim();
   const forwardedProto = request.headers.get("x-forwarded-proto")?.trim();
   const hasForwardedHost = request.headers.has("x-forwarded-host");
@@ -95,7 +83,7 @@ export function allowedAuthRequestOrigin(
   if (hasForwardedHost && (!forwardedHost || !forwardedProto)) return null;
 
   const host = (trustProxyHeaders && forwardedHost) || request.headers.get("host")?.trim() || requestURL.host;
-  const protocol = (trustProxyHeaders && forwardedProto) || requestURL.protocol.slice(0, -1);
+  const protocol = (trustProxyHeaders && forwardedProto) || requestProtocol;
   const parsed = parseHttpHost(host, protocol);
   if (!parsed) return null;
 
@@ -118,18 +106,78 @@ export function allowedAuthRequestOrigin(
   ) {
     return null;
   }
+  const expectedSandboxHostname = sandboxPreviewHostname(sandboxId);
   if (
-    (isE2BPreviewHostname(hostname) && !isExpectedSandboxHostname(hostname, sandboxId)) ||
-    (isE2BPreviewHostname(requestURL.hostname) &&
-      !isExpectedSandboxHostname(requestURL.hostname, sandboxId))
+    !isAllowedSandboxHostname(hostname, expectedSandboxHostname) ||
+    !isAllowedSandboxHostname(requestURL.hostname, expectedSandboxHostname)
   ) {
     return null;
   }
 
+  const normalizedHost = comparableHost(parsed);
   const hosts = allowedHosts ?? defaultAllowedHosts(sandboxId);
-  if (!hosts.some((pattern) => matchesHostPattern(host, pattern))) return null;
-  if (protocol === "http" && !isLoopbackHostname(hostname)) return null;
+  if (!normalizedHost || !hosts.some((pattern) =>
+    matchesAuthHostPattern(normalizedHost, pattern, protocol)
+  )) return null;
+  if (protocol === "http" && !isLoopbackAuthHostname(hostname)) return null;
   return parsed.origin;
+}
+
+/**
+ * Rebuild an auth request after validating its public origin. Better Auth also
+ * reads Host/x-forwarded-* directly, so validating only the outer URL is not
+ * enough: default ports and trailing dots must have the same meaning in both
+ * layers. The caller supplies an already matched root path (including any
+ * mounted prefix); query, body, cookies, and authorization headers are retained.
+ */
+export type CanonicalAuthRequestOptions = {
+  allowedHosts?: string[];
+  trustProxyHeaders?: boolean;
+  sandboxId?: string;
+};
+
+export function canonicalizeAuthRequest(
+  request: Request,
+  pathname = new URL(request.url).pathname,
+  options: CanonicalAuthRequestOptions = {},
+): Request | null {
+  const origin = allowedAuthRequestOrigin(
+    request,
+    options.allowedHosts,
+    options.trustProxyHeaders,
+    options.sandboxId,
+  );
+  if (!origin || !pathname.startsWith("/") || pathname.startsWith("//")) {
+    return null;
+  }
+  const current = new URL(request.url);
+  const publicOrigin = new URL(origin);
+  const target = new URL(`${pathname}${current.search}`, publicOrigin);
+  if (target.origin !== publicOrigin.origin) return null;
+
+  const canonical = new Request(target, request);
+  canonical.headers.set("host", publicOrigin.host);
+  if (request.headers.has("x-forwarded-host")) {
+    canonical.headers.set("x-forwarded-host", publicOrigin.host);
+  }
+  if (request.headers.has("x-forwarded-proto")) {
+    canonical.headers.set(
+      "x-forwarded-proto",
+      publicOrigin.protocol.slice(0, -1),
+    );
+  }
+  return canonical;
+}
+
+/** Throw instead of returning a request when canonical validation fails. */
+export function requireCanonicalAuthRequest(
+  request: Request,
+  pathname?: string,
+  options: CanonicalAuthRequestOptions = {},
+): Request {
+  const canonical = canonicalizeAuthRequest(request, pathname, options);
+  if (!canonical) throw new AuthRequestOriginError();
+  return canonical;
 }
 
 /** Throw before any session lookup or development-identity fallback. */

@@ -15,7 +15,9 @@ import {
   PREVIEW_HOST_PATTERNS,
   configuredAuthHostPatterns,
   viteAuthHostPattern,
+  withTrailingDotHostVariants,
 } from "./src/lib/auth/preview-host.ts";
+import { createPublicAuthHostPolicy } from "./src/lib/auth/host-policy.ts";
 
 function resolveNitroPreset(): "vercel" | "node-server" {
   const configured = process.env.NITRO_PRESET?.trim();
@@ -29,14 +31,21 @@ const configuredAuthURL = process.env.BETTER_AUTH_URL?.trim();
 const explicitAuthHost = configuredAuthURL
   ? new URL(configuredAuthURL).hostname
   : null;
-const ALLOWED_PREVIEW_HOSTS = [...new Set([
+// Only public host metadata is inlined. Credentials and request validation stay
+// on the server; this lets the browser reject wrong tenants before auth starts.
+const PUBLIC_AUTH_POLICY = createPublicAuthHostPolicy({
+  sandboxId: process.env.E2B_SANDBOX_ID,
+  allowedHosts: process.env.BETTER_AUTH_ALLOWED_HOSTS,
+  baseURL: configuredAuthURL,
+});
+const ALLOWED_PREVIEW_HOSTS = withTrailingDotHostVariants([...new Set([
   ...PREVIEW_HOST_PATTERNS,
   ...configuredAuthHostPatterns().map(viteAuthHostPattern),
   ...(explicitAuthHost ? [explicitAuthHost] : []),
   "localhost",
   "127.0.0.1",
   "[::1]",
-])];
+])]);
 
 /** The files `src/lib/db.ts` globs — same directory, same non-recursive scope. */
 function hasGlobbedMigrations(root: string): boolean {
@@ -178,6 +187,9 @@ export default defineConfig(({ command, isPreview }) => ({
     allowedHosts: ALLOWED_PREVIEW_HOSTS,
   },
   resolve: { tsconfigPaths: true },
+  define: {
+    __DAWAM_PUBLIC_AUTH_POLICY__: JSON.stringify(PUBLIC_AUTH_POLICY),
+  },
   // Nitro's Vite environment bundles dependencies by default. PGlite locates its
   // WASM/data files relative to its own package, so keep that package external
   // in the standalone image (where production dependencies are installed).

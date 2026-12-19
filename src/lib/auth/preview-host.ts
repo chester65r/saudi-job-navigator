@@ -68,7 +68,64 @@ export function betterAuthPreviewHosts(sandboxId?: string): string[] {
   return exactSandboxHost ? [exactSandboxHost] : [];
 }
 
-/** Validate additional Better Auth host patterns from the environment. */
+/**
+ * Add the DNS-equivalent trailing-dot form for Better Auth's own raw Host
+ * matcher. URL parsing removes default ports and lowercases names, but preserves
+ * a trailing dot; Better Auth's proxy-header validator can reject that raw form.
+ * Keep the public origin unchanged and make the internal matcher accept both
+ * spellings instead of redirecting OAuth to a different cookie origin.
+ */
+export function withTrailingDotHostVariants(
+  patterns: readonly string[],
+): string[] {
+  const result = [...patterns];
+  for (const pattern of patterns) {
+    // IPv6 literals and IPv4 addresses are not DNS names with a trailing-dot
+    // spelling. URL parsing already canonicalizes the latter.
+    if (pattern.startsWith("[")) continue;
+    const portAt = pattern.lastIndexOf(":");
+    const port = portAt >= 0 && /^:(?:\d+|\*)$/.test(pattern.slice(portAt))
+      ? pattern.slice(portAt)
+      : "";
+    const hostname = port ? pattern.slice(0, portAt) : pattern;
+    if (
+      !hostname ||
+      hostname.endsWith(".") ||
+      /^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname) ||
+      !/^[a-z0-9*?._-]+$/i.test(hostname)
+    ) {
+      continue;
+    }
+    result.push(`${hostname}.${port}`);
+  }
+  return [...new Set(result)];
+}
+
+/** Align Better Auth's raw matcher with URL default-port normalization. */
+export function withBetterAuthHostVariants(
+  patterns: readonly string[],
+): string[] {
+  const withDotVariants = withTrailingDotHostVariants(patterns);
+  const result = [...withDotVariants];
+  for (const pattern of withDotVariants) {
+    if (pattern.endsWith(":*")) {
+      result.push(pattern.slice(0, -2));
+      continue;
+    }
+    const portAt = pattern.lastIndexOf(":");
+    const port = portAt >= 0 ? pattern.slice(portAt) : "";
+    if (/^:\d+$/.test(port)) {
+      if (port === ":80" || port === ":443") {
+        result.push(pattern.slice(0, portAt));
+      }
+    } else {
+      // An exact no-port pattern also represents either protocol's default port.
+      result.push(`${pattern}:80`, `${pattern}:443`);
+    }
+  }
+  return [...new Set(result)];
+}
+
 export function configuredAuthHostPatterns(
   value = process.env.BETTER_AUTH_ALLOWED_HOSTS,
 ): string[] {

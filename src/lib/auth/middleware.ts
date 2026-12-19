@@ -39,6 +39,7 @@ export const authMiddleware = createMiddleware({ type: "function" })
     // `isolation.server.ts` — keep this import in sync so image `tsc` resolves
     // it, and so Vite does not ship `@tanstack/react-start/server` to the browser.
     const { assertSameSiteRequest, CrossSiteRequestError } = await import("./isolation.server");
+    const { MissingRequestContextError } = await import("./request-context.server");
     const { AuthRequestOriginError } = await import("./request-host.server");
     const { requireUserId, UnauthorizedError } = await import("./verify.server");
     try {
@@ -52,6 +53,7 @@ export const authMiddleware = createMiddleware({ type: "function" })
       // and makes the client reject the call instead of resolving with data.
       if (
         error instanceof CrossSiteRequestError ||
+        error instanceof MissingRequestContextError ||
         error instanceof UnauthorizedError ||
         error instanceof AuthRequestOriginError
       ) {

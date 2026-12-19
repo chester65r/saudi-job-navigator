@@ -10,15 +10,18 @@ import {
 } from "./auth-url";
 import { resolveBrowserAuthPolicy } from "./sign-in-gate";
 
-const browserPolicy = resolveBrowserAuthPolicy(
+export const browserAuthPolicy = resolveBrowserAuthPolicy(
   import.meta.env.VITE_AUTH_ENABLED === "false",
-  typeof window === "undefined" ? undefined : window.location.hostname,
+  typeof window === "undefined"
+    ? undefined
+    : { host: window.location.host, protocol: window.location.protocol },
+  __DAWAM_PUBLIC_AUTH_POLICY__,
 );
 
 /** Origin eligibility is distinct from the explicit auth-off build flag. */
-export const authOriginAllowed = browserPolicy.authOriginAllowed;
-export const authEnabled = browserPolicy.authEnabled;
-export const devFallbackAllowed = browserPolicy.devFallbackAllowed;
+export const authOriginAllowed = browserAuthPolicy.authOriginAllowed;
+export const authEnabled = browserAuthPolicy.authEnabled;
+export const devFallbackAllowed = browserAuthPolicy.devFallbackAllowed;
 export const authExplicitlyDisabled = import.meta.env.VITE_AUTH_ENABLED === "false";
 export { AUTH_ORIGIN_BLOCKED_MESSAGE };
 

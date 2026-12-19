@@ -1,4 +1,14 @@
-import { isSharedPathPreviewHostname } from "../preview-path-prefix.ts";
+import {
+  isSharedPathPreviewHostname,
+  normalizePreviewHostname,
+} from "../preview-path-prefix.ts";
+import {
+  isAllowedSandboxHostname,
+  isLoopbackAuthHostname,
+  matchesAuthHostPattern,
+  normalizeAuthHost,
+  type PublicAuthHostPolicy,
+} from "./host-policy.ts";
 
 export type SignInGateState = "pending" | "signed_in" | "signed_out";
 
@@ -43,17 +53,77 @@ export type BrowserAuthPolicy = {
   devFallbackAllowed: boolean;
 };
 
+export type ResolvedUserState<T> = {
+  user: T | null;
+  isPending: boolean;
+};
+
+/** Resolve identity only after browser and server policy both succeed. */
+export function resolveUserForAuthStatus<T>(input: {
+  statusLoading: boolean;
+  statusError: boolean;
+  status: PublicAuthStatus | null;
+  browserPolicy: BrowserAuthPolicy;
+  sessionState: ResolvedUserState<T>;
+  devUser: T;
+}): ResolvedUserState<T> {
+  const pending = { user: null, isPending: true };
+  const signedOut = { user: null, isPending: false };
+  if (input.statusLoading) return pending;
+  if (input.statusError || !input.status) return signedOut;
+  if (!input.status.authOriginAllowed || !input.browserPolicy.authOriginAllowed) {
+    return signedOut;
+  }
+
+  if (input.status.explicitlyDisabled || !input.browserPolicy.authEnabled) {
+    const devFallbackAllowed =
+      input.status.explicitlyDisabled &&
+      input.status.devFallbackAllowed &&
+      input.browserPolicy.devFallbackAllowed;
+    return devFallbackAllowed
+      ? { user: input.devUser, isPending: false }
+      : signedOut;
+  }
+  return input.sessionState;
+}
+
+export type BrowserAuthLocation = {
+  host: string;
+  protocol: string;
+};
+
+const BLOCKED_BROWSER_POLICY: BrowserAuthPolicy = {
+  authOriginAllowed: false,
+  authEnabled: false,
+  devFallbackAllowed: false,
+};
+
 /**
- * Resolve browser auth eligibility separately from the VITE_AUTH_ENABLED flag.
- * In particular, a blocked origin must never turn an enabled/auth-disabled flag
- * into the shared development identity. No hostname (SSR) also fails closed.
+ * Apply the same public host metadata as the server guard. Proxy/request
+ * validation remains server-side; the server status is still required before
+ * the development identity is exposed.
  */
 export function resolveBrowserAuthPolicy(
   explicitlyDisabled: boolean,
-  hostname: string | undefined,
+  location: BrowserAuthLocation | undefined,
+  policy: PublicAuthHostPolicy,
 ): BrowserAuthPolicy {
+  if (!location) return { ...BLOCKED_BROWSER_POLICY };
+  const protocol = location.protocol.replace(/:$/, "").toLowerCase();
+  const host = normalizeAuthHost(location.host, protocol);
+  if (!host || (protocol !== "http" && protocol !== "https")) {
+    return { ...BLOCKED_BROWSER_POLICY };
+  }
+  const hostname = normalizePreviewHostname(
+    new URL(`${protocol}://${host}`).hostname,
+  );
   const authOriginAllowed =
-    hostname !== undefined && !isSharedPathPreviewHostname(hostname);
+    !isSharedPathPreviewHostname(hostname) &&
+    isAllowedSandboxHostname(hostname, policy.sandboxHostname) &&
+    policy.allowedHosts.some((pattern) =>
+      matchesAuthHostPattern(host, pattern, protocol)
+    ) &&
+    (protocol === "https" || isLoopbackAuthHostname(hostname));
   return {
     authOriginAllowed,
     authEnabled: authOriginAllowed && !explicitlyDisabled,

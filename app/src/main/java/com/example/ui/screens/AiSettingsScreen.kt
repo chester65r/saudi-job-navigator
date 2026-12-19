@@ -37,6 +37,9 @@ fun AiSettingsScreen(store: FoundrySettingsStore) {
     var apiKey by remember { mutableStateOf("") }
     var provider by rememberSaveable { mutableStateOf(store.selectedProvider) }
     var message by rememberSaveable { mutableStateOf("") }
+    var showLegacyReentryNotice by rememberSaveable {
+        mutableStateOf(store.legacySettingsRequireReentry)
+    }
     var keyExists by remember { mutableStateOf(store.hasApiKey) }
     var jsearchApiKey by remember { mutableStateOf("") }
     var jsearchKeyExists by remember { mutableStateOf(store.hasJSearchApiKey) }
@@ -54,6 +57,24 @@ fun AiSettingsScreen(store: FoundrySettingsStore) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (showLegacyReentryNotice) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("أعد إدخال إعدادات الذكاء الاصطناعي", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "كانت الإعدادات القديمة محفوظة على مستوى الجهاز دون تحديد مالكها. لحماية الحسابات على الأجهزة المشتركة، لم تنقل إلى أي حساب ولم تعد مستخدمة. أعد إدخال إعدادات المزوّد ومفاتيح API الخاصة بك.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            store.dismissLegacySettingsNotice()
+                            showLegacyReentryNotice = false
+                        }
+                    ) { Text("فهمت") }
+                }
+            }
+        }
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("المزوّد", style = MaterialTheme.typography.titleMedium)

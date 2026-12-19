@@ -1,4 +1,4 @@
-import { getRequest } from "@tanstack/react-start/server";
+import { requireRequestContext } from "./request-context.server.ts";
 
 /**
  * Fetch-Metadata sibling isolation — **server-only** (`.server.ts` suffix).
@@ -32,8 +32,9 @@ export class CrossSiteRequestError extends Error {
 
 /** Throw `CrossSiteRequestError` for a scripted cross-site/sibling request. */
 export function assertSameSiteRequest(): void {
-  const request = getRequest();
-  if (!request) return; // no request context (e.g. build) — nothing to guard
+  // Missing scope is an error, not evidence of a non-browser/server-to-server
+  // call. Privileged functions must always validate the actual inbound request.
+  const request = requireRequestContext();
   const h = request.headers;
   const site = h.get("sec-fetch-site");
   // Non-browser client (no header), the app's own origin, or a direct

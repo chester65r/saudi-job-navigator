@@ -8,9 +8,53 @@ import {
   isSharedPathPreviewHostname,
   PREVIEW_HOST_PATTERNS,
   sandboxPreviewHostname,
+  withBetterAuthHostVariants,
+  withTrailingDotHostVariants,
 } from "./preview-host.ts";
 
 describe("preview host policy", () => {
+  it("adds only DNS-equivalent trailing-dot variants for Better Auth", () => {
+    assert.deepEqual(
+      withTrailingDotHostVariants([
+        "jobs.example.com",
+        "jobs.example.com:8443",
+        "*.example.org",
+        "localhost:*",
+        "127.0.0.1:*",
+        "[::1]:*",
+      ]),
+      [
+        "jobs.example.com",
+        "jobs.example.com:8443",
+        "*.example.org",
+        "localhost:*",
+        "127.0.0.1:*",
+        "[::1]:*",
+        "jobs.example.com.",
+        "jobs.example.com.:8443",
+        "*.example.org.",
+        "localhost.:*",
+      ],
+    );
+  });
+
+  it("aligns wildcard and explicit default ports with Better Auth", () => {
+    const variants = withBetterAuthHostVariants([
+      "localhost:*",
+      "[::1]:*",
+      "jobs.example.com:443",
+      "jobs.example.com",
+    ]);
+    assert.equal(variants.includes("localhost"), true);
+    assert.equal(variants.includes("localhost."), true);
+    assert.equal(variants.includes("[::1]"), true);
+    assert.equal(variants.includes("jobs.example.com"), true);
+    assert.equal(variants.includes("jobs.example.com."), true);
+    assert.equal(variants.includes("jobs.example.com:80"), true);
+    assert.equal(variants.includes("jobs.example.com:443"), true);
+    assert.equal(variants.includes("jobs.example.com.:443"), true);
+  });
+
   it("keeps UI preview hosts separate from auth-eligible hosts", () => {
     for (const host of [
       "8080-example.e2b.app",

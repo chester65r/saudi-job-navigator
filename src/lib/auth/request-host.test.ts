@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   allowedAuthRequestOrigin,
   assertAllowedAuthRequest,
+  canonicalizeAuthRequest,
   AuthRequestOriginError,
   rejectInvalidAuthRequest,
 } from "./request-host.server.ts";
@@ -82,6 +83,28 @@ describe("auth request host guard", () => {
     }
   });
 
+  it("rejects ambiguous raw hosts before URL normalization can hide them", () => {
+    for (const host of [
+      "jobs..example.com",
+      ".jobs.example.com",
+      "foo_bar.example.com",
+      "%6aobs.example.com",
+      "127.1",
+      "2130706433",
+      "0x7f000001",
+      "jobs.example.com:0",
+    ]) {
+      const req = new Request(`https://${host}/api/auth/get-session`, {
+        headers: { host },
+      });
+      assert.equal(
+        rejectInvalidAuthRequest(req, ["*"], false, "")?.status,
+        403,
+        host,
+      );
+    }
+  });
+
   it("denies shared path origins even when explicitly allowlisted", () => {
     for (const host of ["preview.grok.genai.mil", "preview.grok.mil", "preview.grokgsac.com"]) {
       const direct = request(host, { url: `https://${host}/hds-abc-8080-xyz/api/auth/get-session` });
@@ -116,6 +139,73 @@ describe("auth request host guard", () => {
       allowedAuthRequestOrigin(req, ["jobs.example.com"], false),
       "https://jobs.example.com",
     );
+  });
+
+  it("matches normalized case, default ports, and trailing dots against the allowlist", () => {
+    for (const [host, origin] of [
+      ["JOBS.EXAMPLE.COM", "https://jobs.example.com"],
+      ["jobs.example.com:443", "https://jobs.example.com"],
+      ["jobs.example.com.", "https://jobs.example.com."],
+      ["JOBS.EXAMPLE.COM.:443", "https://jobs.example.com."],
+    ]) {
+      const req = new Request(`${origin}/api/auth/get-session`, {
+        headers: { host },
+      });
+      assert.equal(
+        allowedAuthRequestOrigin(req, ["jobs.example.com"], false),
+        origin,
+        host,
+      );
+    }
+
+    const nonDefaultPort = new Request(
+      "https://jobs.example.com.:8443/api/auth/get-session",
+      { headers: { host: "JOBS.EXAMPLE.COM.:8443" } },
+    );
+    assert.equal(
+      allowedAuthRequestOrigin(nonDefaultPort, ["jobs.example.com:8443"], false),
+      "https://jobs.example.com.:8443",
+    );
+  });
+
+  it("canonicalizes the URL and transport headers without changing the public origin", async () => {
+    const defaultPort = new Request(
+      "http://127.0.0.1:8080/api/auth/get-session?probe=1",
+      { headers: { host: "LOCALHOST:80" }, method: "POST", body: "payload" },
+    );
+    const canonicalDefaultPort = canonicalizeAuthRequest(
+      defaultPort,
+      "/api/auth/get-session",
+      { allowedHosts: ["localhost:*"], trustProxyHeaders: false, sandboxId: "" },
+    );
+    assert.ok(canonicalDefaultPort);
+    assert.equal(canonicalDefaultPort.url, "http://localhost/api/auth/get-session?probe=1");
+    assert.equal(canonicalDefaultPort.headers.get("host"), "localhost");
+    assert.equal(await canonicalDefaultPort.text(), "payload");
+
+    const trailingDot = new Request(
+      "https://jobs.example.com./api/auth/get-session?probe=1",
+      {
+        headers: {
+          host: "JOBS.EXAMPLE.COM.:443",
+          "x-forwarded-host": "JOBS.EXAMPLE.COM.:443",
+          "x-forwarded-proto": "https",
+        },
+      },
+    );
+    const canonicalTrailingDot = canonicalizeAuthRequest(
+      trailingDot,
+      "/api/auth/get-session",
+      { allowedHosts: ["jobs.example.com"], trustProxyHeaders: true, sandboxId: "" },
+    );
+    assert.ok(canonicalTrailingDot);
+    assert.equal(
+      canonicalTrailingDot.url,
+      "https://jobs.example.com./api/auth/get-session?probe=1",
+    );
+    assert.equal(canonicalTrailingDot.headers.get("host"), "jobs.example.com.");
+    assert.equal(canonicalTrailingDot.headers.get("x-forwarded-host"), "jobs.example.com.");
+    assert.equal(canonicalTrailingDot.headers.get("x-forwarded-proto"), "https");
   });
 
   it("does not trust spoofed forwarded headers unless explicitly enabled", () => {

@@ -3,6 +3,7 @@ import {
   betterAuthPreviewHosts,
   configuredAuthHostPatterns,
   isSharedPathPreviewHostname,
+  withBetterAuthHostVariants,
 } from "./preview-host.ts";
 
 export const PREVIEW_CLIENT_ID = process.env.GROK_PREVIEW_CLIENT_ID?.trim() || "";
@@ -20,9 +21,7 @@ const configuredHosts = configuredAuthHostPatterns().filter((pattern) => {
   return !isSharedPathPreviewHostname(hostname);
 });
 
-export const PREVIEW_ALLOWED_HOSTS: string[] = [
-  ...new Set([
-    ...betterAuthPreviewHosts(process.env.E2B_SANDBOX_ID),
-    ...configuredHosts,
-  ]),
-];
+export const PREVIEW_ALLOWED_HOSTS: string[] = withBetterAuthHostVariants([
+  ...betterAuthPreviewHosts(process.env.E2B_SANDBOX_ID),
+  ...configuredHosts,
+]);

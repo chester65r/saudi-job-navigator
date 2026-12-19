@@ -3,9 +3,7 @@ import {
   matchAuthRequest,
 } from "./auth-url";
 import { handleAuthPopupRequest } from "./popup.server";
-import {
-  allowedAuthRequestOrigin,
-} from "./request-host.server";
+import { canonicalizeAuthRequest } from "./request-host.server";
 import { AUTH_PATH_PREFIX, authDisabled, authForRequest } from "./server";
 
 function forbidden(): Response {
@@ -35,8 +33,11 @@ export async function dispatchAuthRequest(request: Request): Promise<Response | 
   if (!candidate) return null;
   if (match.kind === "invalid") return forbidden();
 
-  const origin = allowedAuthRequestOrigin(request);
-  if (!origin) return forbidden();
+  const canonical = canonicalizeAuthRequest(
+    request,
+    `${match.prefix}${match.rootPath}`,
+  );
+  if (!canonical) return forbidden();
 
   // Auth-off mode intentionally omits Better Auth's tables. Do not let a direct
   // request initialize its schema-checking handler and turn a public session
@@ -61,12 +62,6 @@ export async function dispatchAuthRequest(request: Request): Promise<Response | 
       headers: { "content-type": "text/plain; charset=utf-8" },
     });
   }
-
-  const current = new URL(request.url);
-  const canonicalURL = `${origin}${match.prefix}${match.rootPath}${current.search}`;
-  const canonical = canonicalURL === request.url
-    ? request
-    : new Request(canonicalURL, request);
 
   if (match.kind === "popup") return handleAuthPopupRequest(canonical);
   return authForRequest(canonical).handler(canonical);

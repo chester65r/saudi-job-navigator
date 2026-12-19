@@ -55,6 +55,7 @@ import {
   PREVIEW_CLIENT_ID,
   PREVIEW_CLIENT_SECRET,
 } from "./preview";
+import { withBetterAuthHostVariants } from "./preview-host";
 
 // Kick (and share) PGLite bootstrap as soon as the auth server module loads.
 void ensureDbReady();
@@ -123,20 +124,20 @@ const previewAllowedHosts: string[] = [...PREVIEW_ALLOWED_HOSTS];
 // Local `npm run dev` (port 8080 contract). Browsers may send Origin as any of
 // these for the same server — trusting only `localhost` rejects `127.0.0.1` and
 // breaks email/password with "Invalid origin".
+const LOCAL_DEV_HOSTS = ["localhost:*", "127.0.0.1:*", "[::1]:*"];
 const LOCAL_DEV_ORIGINS: string[] = [
   "http://localhost:8080",
+  "http://localhost.:8080",
   "http://127.0.0.1:8080",
   "http://[::1]:8080",
 ];
 const baseURL = explicitBaseURL ?? {
   // Include loopback hosts so dynamic baseURL resolves for local email/password
   // alongside the exact configured preview host.
-  allowedHosts: [
+  allowedHosts: withBetterAuthHostVariants([
     ...previewAllowedHosts,
-    "localhost:*",
-    "127.0.0.1:*",
-    "[::1]:*",
-  ],
+    ...LOCAL_DEV_HOSTS,
+  ]),
   // `auto` supports HTTPS previews and HTTP loopback development. There is
   // deliberately no fallback: an unlisted Host must fail, not mint localhost
   // OAuth callbacks that look successful.
