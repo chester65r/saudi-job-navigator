@@ -80,7 +80,11 @@ export async function recordCareerEvaluation(
   return sql.query<CareerEvaluationRecord>(
     `INSERT INTO career_evaluations
        (id, user_id, application_id, company, role, location, decision, reasons, expected_salary_sar, request_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
+     SELECT $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10
+     WHERE $3::text IS NULL OR EXISTS (
+       SELECT 1 FROM career_applications
+       WHERE id = $3 AND user_id = $2
+     )
      RETURNING id, user_id, application_id, company, role, location, decision, reasons, expected_salary_sar, request_id, created_at`,
     [
       evaluation.id,

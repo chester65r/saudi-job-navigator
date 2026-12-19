@@ -8,11 +8,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
 
+// Barlow is used for the Latin Dawam wordmark, matching src/routes/__root.tsx.
+// Arabic UI text keeps its own complete IBM Plex Sans Arabic family because
+// Barlow does not contain Arabic glyphs and Compose font lists are not CSS
+// unicode-range fallback lists.
+val DawamLatin = FontFamily(
+    Font(R.font.barlow_regular, FontWeight.Normal),
+    Font(R.font.barlow_medium, FontWeight.Medium),
+    Font(R.font.barlow_semibold, FontWeight.SemiBold),
+    Font(R.font.barlow_bold, FontWeight.Bold)
+)
+
 val IbmPlexSansArabic = FontFamily(
-    Font(R.font.ibm_plex_sans_arabic, FontWeight.Normal),
-    Font(R.font.ibm_plex_sans_arabic, FontWeight.Medium),
-    Font(R.font.ibm_plex_sans_arabic, FontWeight.SemiBold),
-    Font(R.font.ibm_plex_sans_arabic, FontWeight.Bold)
+    Font(R.font.ibm_plex_sans_arabic_regular, FontWeight.Normal),
+    Font(R.font.ibm_plex_sans_arabic_medium, FontWeight.Medium),
+    Font(R.font.ibm_plex_sans_arabic_semibold, FontWeight.SemiBold),
+    Font(R.font.ibm_plex_sans_arabic_bold, FontWeight.Bold)
 )
 
 val AppTypography = Typography(

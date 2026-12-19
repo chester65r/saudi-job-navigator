@@ -1,5 +1,9 @@
-import { getRequest } from "@tanstack/react-start/server";
+import { tryGetRequestContext } from "./request-context.server.ts";
 import { gateIdentityEnabled } from "./gate-identity.server";
+import {
+  assertAllowedAuthRequest,
+  requireCanonicalAuthRequest,
+} from "./request-host.server";
 import { auth, authConfigured } from "./server";
 
 /**
@@ -31,8 +35,8 @@ export const DEV_USER_ID = "dev-user";
 
 /**
  * Thrown by `requireUserId` when the caller has no valid session. Carries
- * `status: 401`; the message is a stable contract — match
- * `err.message === "Unauthorized"` client-side to send the visitor to sign-in.
+ * `status: 401`; `authMiddleware` converts it to a thrown HTTP 401 Response so
+ * the server-function transport preserves the status and rejects the client call.
  */
 export class UnauthorizedError extends Error {
   readonly status = 401;
@@ -57,15 +61,24 @@ export type VerifiedUser = { id: string; email: string | null };
 export async function getSessionUser(
   bearerToken?: string,
 ): Promise<VerifiedUser | null> {
-  if (!authConfigured && !gateIdentityEnabled()) return null;
-  const request = getRequest();
+  const request = tryGetRequestContext();
   if (!request) return null;
-  let headers = request.headers;
+  // Server functions do not pass through /api/auth. Apply the same origin
+  // policy before reading either a cookie or a caller-supplied bearer token.
+  const canonical = requireCanonicalAuthRequest(request);
+  if (!authConfigured && !gateIdentityEnabled()) return null;
   if (bearerToken) {
-    headers = new Headers(request.headers);
-    headers.set("Authorization", `Bearer ${bearerToken}`);
+    canonical.headers.set("Authorization", `Bearer ${bearerToken}`);
   }
-  const session = await auth.api.getSession({ headers });
+  // Supplying the Request lets Better Auth use the validated public URL when
+  // raw proxy Host syntax is not accepted by its own header validator. Keep
+  // the direct API's data return rather than switching it to Response mode.
+  const sessionInput = {
+    headers: canonical.headers,
+    request: canonical,
+    asResponse: false as const,
+  };
+  const session = await auth.api.getSession(sessionInput);
   if (!session?.user) return null;
   return { id: session.user.id, email: session.user.email ?? null };
 }
@@ -79,9 +92,15 @@ export async function getSessionUser(
  * - Auth disabled (`VITE_AUTH_ENABLED=false`) + `DATABASE_URL` set -> throw (fail
  *   closed): one shared dev user on a real database would let every visitor
  *   read/write everyone's rows.
- * - Auth disabled + no database -> the shared dev user id.
+ * - Auth disabled + no database -> the shared dev user id only for a validated
+ *   request origin; a missing request context fails closed.
  */
 export async function requireUserId(bearerToken?: string): Promise<string> {
+  const request = tryGetRequestContext();
+  // This check must precede the auth-off branch: otherwise a shared preview
+  // origin could obtain the development identity without a session lookup.
+  if (!request) throw new UnauthorizedError();
+  assertAllowedAuthRequest(request);
   if (!authConfigured && !gateIdentityEnabled()) {
     if (databaseConfigured) {
       throw new Error(

@@ -6,8 +6,8 @@
  * in ../migrations to DATABASE_URL. Each file is applied in one transaction and
  * recorded in a `_migrations` table, so it runs once and is safe to re-run.
  *
- * The read is non-recursive, so the opt-in auth schema under migrations/auth/
- * is not applied to an app that never asked for sign-in.
+ * The read is non-recursive. The top-level auth schema is included only when
+ * VITE_AUTH_ENABLED is not exactly "false"; nested source copies are never read.
  *
  * No DATABASE_URL (local / preview builds) -> skip; the PGLite fallback applies
  * the same files at startup instead (see src/lib/db.ts).
@@ -19,6 +19,7 @@ import pg from "pg";
 import { pendingMigrations } from "./migration-plan.mjs";
 
 const databaseUrl = process.env.DATABASE_URL;
+const includeAuth = process.env.VITE_AUTH_ENABLED?.trim() !== "false";
 if (!databaseUrl) {
   console.log(
     "[migrate] DATABASE_URL not set — skipping (the PGLite fallback migrates itself).",
@@ -37,14 +38,19 @@ async function main() {
     return;
   }
   // An app with no schema of its own must not pay for a database connection.
-  if (pendingMigrations(entries, []).length === 0) {
+  if (pendingMigrations(entries, [], { includeAuth }).length === 0) {
     console.log("[migrate] no migrations — nothing to do.");
     return;
   }
 
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
   const client = await pool.connect();
+  let locked = false;
   try {
+    // Serialize deploy workers so two builds cannot apply and record the same
+    // pending file concurrently. The lock is session-scoped and always released.
+    await client.query("SELECT pg_advisory_lock(618033391)");
+    locked = true;
     await client.query(
       "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
     );
@@ -53,7 +59,7 @@ async function main() {
     );
 
     let count = 0;
-    for (const { name } of pendingMigrations(entries, applied)) {
+    for (const { name } of pendingMigrations(entries, applied, { includeAuth })) {
       const text = await readFile(join(migrationsDir, name), "utf8");
       try {
         await client.query("BEGIN");
@@ -75,6 +81,13 @@ async function main() {
     }
     console.log(count ? `[migrate] done — ${count} migration(s) applied.` : "[migrate] up to date.");
   } finally {
+    if (locked) {
+      try {
+        await client.query("SELECT pg_advisory_unlock(618033391)");
+      } catch {
+        // Releasing a dead connection also releases its session-level lock.
+      }
+    }
     client.release();
     await pool.end();
   }

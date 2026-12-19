@@ -1,5 +1,5 @@
 
-# وظيفتي — Saudi Job Navigator (Android)
+# Dawam — Saudi Job Navigator
 
 > English first, followed by the full Arabic guide / النسخة العربية الكاملة في الأسفل.
 
@@ -7,7 +7,9 @@
 
 ## English
 
-Saudi Job Navigator is a native Android application written in Kotlin and Jetpack Compose. It helps a signed-in user search Saudi job portals, import job listings, prepare application material, and track application progress.
+Dawam contains two related implementations: a native Android application written in Kotlin and Jetpack Compose, and the Dawam web application documented below. They share product goals and design tokens but currently use different authentication/database backends; they are not represented as already unified. The native app helps a signed-in user search Saudi job portals, import job listings, prepare application material, and track application progress.
+
+See the [phased delivery checklist](docs/dawam-rollout.md) for exactly what is implemented, tested, externally configured, and still pending. Follow the [Firebase Android setup guide](docs/firebase-android-setup.md) before requesting a login-capable APK.
 
 ### Current architecture
 
@@ -21,11 +23,11 @@ Saudi Job Navigator is a native Android application written in Kotlin and Jetpac
 
 1. Open the **AI** tab in the app.
 2. Choose Google Gemini or Microsoft Foundry.
-3. For Foundry, keep the prefilled resource endpoint or replace it with your Foundry HTTPS endpoint, then enter the exact deployment name configured in that resource.
+3. For Foundry, enter your own HTTPS resource endpoint ending in `.openai.azure.com` or `.services.ai.azure.com`, then enter the exact deployment name configured in that resource.
 4. Enter the Foundry API key and save. The key is encrypted with an Android Keystore AES-GCM key; it is never stored in the repository.
 5. If a Foundry request fails, the same task automatically falls back to Gemini.
 
-The resource endpoint is prefilled from the previous Velocity Agent implementation. The deployment field is intentionally blank: enter the exact deployment name shown in your Foundry resource. A model catalog name and a deployment name are not necessarily identical.
+The resource endpoint and deployment fields are intentionally blank: enter the endpoint and exact deployment name shown in your Foundry resource. No legacy endpoint or credentials are embedded, and a model catalog name and deployment name are not necessarily identical.
 
 ### Build requirements
 
@@ -39,7 +41,9 @@ The resource endpoint is prefilled from the previous Velocity Agent implementati
 
 The Firebase Google Services plugin expects `app/google-services.json`. Download the configuration for application ID `com.aistudio.saudijobnav.qxkmtp` from the Firebase Console and place it at `app/google-services.json`. It is intentionally ignored by Git.
 
-The GitHub Actions build can use the `GOOGLE_SERVICES_JSON_B64` repository secret. When absent, CI generates a temporary placeholder config for compile checks only; that placeholder cannot authenticate to Firebase.
+The GitHub Actions build can use the `GOOGLE_SERVICES_JSON_B64` repository secret. When absent, CI generates a temporary placeholder config for compile checks only; that placeholder cannot authenticate to Firebase. Run `npm run check:firebase` to validate the package and web OAuth client structure without printing API keys or client IDs. Structural validation does not replace a real device OAuth/Firestore test.
+
+Remote Firebase-connected preview builds also require a stable PKCS#12 preview certificate and its private Preview environment values. The builder reports the certificate fingerprints and refuses an unstable connected remote build. See the setup guide for the one-time uninstall required when replacing the old ephemerally signed UI-only APK.
 
 #### JSearch (optional)
 
@@ -47,7 +51,7 @@ Configure live JSearch access in **AI → JSearch** using your own RapidAPI key.
 
 #### Release signing
 
-Debug builds use Gradle's standard local debug signing configuration. Release builds are signed only when all of these Gradle properties or environment variables are provided:
+Local debug builds use Gradle's standard local debug signing configuration. Remote connected previews can use the stable `PREVIEW_STORE_FILE` / `PREVIEW_KEYSTORE_B64` flow documented in the Firebase guide; preview signing is not production signing. Release builds are signed only when all of these Gradle properties or environment variables are provided:
 
 - `RELEASE_STORE_FILE`
 - `RELEASE_STORE_PASSWORD`
@@ -62,7 +66,18 @@ Do not commit a keystore or its passwords. Without release signing values, the r
 - **Database & Auth:** PostgreSQL (via `DATABASE_URL`) or embedded PGlite in local dev, with Better Auth (`src/lib/auth/server.ts`, supporting Grok broker OAuth or standalone `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`) and migrations in `migrations/`.
 - **Internal AI Analysis:** `src/lib/ai-analyzer.ts` and `src/lib/assist.ts` support Google Gemini (`GEMINI_API_KEY`), xAI (`XAI_API_KEY`), and deterministic local job/pipeline analysis when no external key is set.
 - **Career-Ops Integration:** `src/lib/chimera-client.ts` connects the web UI to `chimera_api.py` (`CHIMERA_API_URL`, `CHIMERA_API_TOKEN`) and persists applications/evaluations via `src/lib/career-server.ts`.
-- **Commands:** `npm run dev`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, or build standalone via `Dockerfile`.
+- **Commands:** Node.js 24.12+ is required. Run `npm run dev`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, or build standalone via `Dockerfile`.
+
+#### Web auth and deployment
+
+1. Start from `.env.example`. Set a random `BETTER_AUTH_SECRET`, `VITE_AUTH_ENABLED=true`, a real database, and either the Grok broker credentials or standalone Google credentials. Auth-disabled mode is local-only: setting `DATABASE_URL` while auth is disabled fails closed instead of sharing a development identity. The development identity is also forbidden on shared preview origins, regardless of the build flag.
+2. Set `BETTER_AUTH_URL` to the public app origin, optionally including a mount such as `https://jobs.example.com/saudi`. A full URL ending in `/api/auth` is also accepted. Register the resulting `<mount>/api/auth/callback/<provider>` URL with the provider. For a custom-mounted browser build, set `VITE_AUTH_BASE_URL` to the same-origin full auth endpoint.
+3. `preview.grok.genai.mil`, `preview.grok.mil`, and `preview.grokgsac.com` remain available for **UI path previews only**. Their path prefixes can be shared by multiple apps, so `/api/auth`, popup OAuth, server-function session resolution, bearer storage, and the development fallback are denied there. Use a dedicated HTTPS app origin for sign-in.
+4. Additional callback hosts use `BETTER_AUTH_ALLOWED_HOSTS`. E2B auth defaults to the exact `8080-<E2B_SANDBOX_ID>.e2b.app` host when that server metadata is present; wildcard preview hosts are not enabled by default, and a different sandbox host fails closed. If a proxy strips the mount, it must supply the validated `X-Forwarded-Prefix`. Unknown prefixes are not guessed.
+5. Set `AUTH_TRUST_PROXY_HEADERS=true` only when a trusted reverse proxy supplies both `X-Forwarded-Host` and `X-Forwarded-Proto` and preserves the same public `Host` (apart from a default port). Mismatched connection/forwarded hosts are rejected. Trust is never inferred from `E2B_SANDBOX` or other platform metadata. Without an explicitly trusted proxy, forwarded-header auth requests are rejected and preview OAuth may be unavailable; do not enable this setting merely to make a preview work.
+6. Session and both OAuth state storage cookies (`state` and `oauth_state`) use `__Host-` names with Secure, `Path=/`, and no Domain attribute. Apply migrations with `npm run db:migrate`. Migration discovery is intentionally non-recursive, so auth deployments need the top-level `migrations/0001_auth.sql` as well as the later top-level migrations.
+
+Dummy provider values are useful only for testing URL generation; they do not verify a real OAuth callback or provider-issued account link. The disposable PostgreSQL/browser suites use manually created users and signed session cookies to verify session enforcement and per-user isolation; they are not OAuth tests. Never commit real provider or database credentials.
 
 ### Career Operations evaluation (`chimera_api.py` / `career_ops_engine.py`)
 
@@ -84,8 +99,15 @@ The Android application prepares content and opens the official application dest
 
 ### Development notes
 
-- Run the Firestore rules suite with `npm ci && npm run test:firestore` (requires JDK 17 for the emulator).
+- Run web unit tests, lint, and type checking with `npm test`, `npm run lint`, and `npm run typecheck`.
+- Run `npm run check:native-design` to compare native and web design tokens and verify bundled font/license contracts. Run `npm run check:firebase` when the real ignored Firebase file is present.
+- Run both embedded-database modes with `npm run check:pglite`.
+- Run the disposable real-PostgreSQL suite with `npm run check:postgres`. It creates and removes its own cluster; no external database is read or modified.
+- Install Playwright Chromium with `npx playwright install chromium`, then run `npm run check:postgres:browser` and `npm run test:e2e`. The first command additionally checks signed-in Alice/Bob workspace isolation in Chromium using manual fixtures, not Google OAuth. `CHROME_PATH` can select an existing Chromium binary.
+- Run the Firestore rules suite with `npm ci && npm run test:firestore` (requires JDK 17 for the official emulator).
 - Run Android checks with `./gradlew :app:testDebugUnitTest :app:assembleDebug`.
+- On a Linux x86_64 builder, `bash scripts/build-android-preview.sh` runs the debug tests, assembles and signature-checks an APK, and writes it to the ignored `artifacts/` directory. Provide the real `app/google-services.json` or `GOOGLE_SERVICES_JSON_B64`. `ALLOW_PLACEHOLDER_FIREBASE=true` explicitly creates a UI-only debug build; placeholder Firebase sign-in and Firestore do not work. The script refuses production deployments.
+- Build the standalone Node image with `docker build -t dawam-local .`. For an explicit local demo only, run `docker run --rm -p 8080:8080 -e VITE_AUTH_ENABLED=false dawam-local`; do not expose auth-disabled mode as a multi-user deployment. The image uses Nitro's `node-server` preset and installs production dependencies for its startup migrator.
 - Keep personal contact details in the user's private profile, not in source code.
 - Never commit API keys, Firebase configuration, signing keys, or local environment files.
 - Generated Gradle caches and build outputs are ignored.
@@ -94,7 +116,7 @@ The Android application prepares content and opens the official application dest
 
 ## العربية
 
-وظيفتي (Saudi Job Navigator) هو تطبيق أندرويد أصيغ مكتوب بلغة Kotlin مع Jetpack Compose. يساعد المستخدم المسجّل الدخول على البحث في بوابات التوظيف السعودية، واستيراد إعلانات الوظائف، وتجهيز مواد التقديم، ومتابعة حالة كل طلب.
+دوام (Dawam) يتضمن تطبيق أندرويد أصليًا مكتوبًا بلغة Kotlin مع Jetpack Compose، وتطبيق ويب موضحًا في القسم الإنجليزي. يشتركان في أهداف المنتج ورموز التصميم لكنهما يستخدمان حاليًا مصادقة وقاعدتي بيانات مختلفتين، ولا يُقدَّمان على أنهما موحّدان بالفعل. يساعد تطبيق أندرويد المستخدم المسجّل الدخول على البحث في بوابات التوظيف السعودية، واستيراد إعلانات الوظائف، وتجهيز مواد التقديم، ومتابعة حالة كل طلب.
 
 ### البنية الحالية
 
@@ -108,11 +130,11 @@ The Android application prepares content and opens the official application dest
 
 1. افتح تبويب **AI** داخل التطبيق.
 2. اختر Google Gemini أو Microsoft Foundry.
-3. بالنسبة لـ Foundry، أبقِ نقطة النهاية المعبّأة مسبقًا أو استبدلها بنقطة نهاية HTTPS الخاصة بموردك، ثم أدخل اسم النشر (Deployment) الضبط في ذلك المورد بالضبط.
+3. بالنسبة لـ Foundry، أدخل نقطة نهاية HTTPS الخاصة بموردك والمنتهية بـ `.openai.azure.com` أو `.services.ai.azure.com`، ثم أدخل اسم النشر (Deployment) المضبوط في ذلك المورد بالضبط.
 4. أدخل مفتاح Foundry API واحفظه. يُشفَّر المفتاح بمفتاح AES-GCM من Android Keystore ولا يُخزَّن في المستودع أبدًا.
 5. إذا فشل طلب Foundry، تنتقل المهمة نفسها تلقائيًا إلى Gemini.
 
-نقطة النهاية معبّأة مسبقًا من تنفيذ Velocity Agent السابق. حقل النشر فارغ عمدًا: أدخل اسم النشر الظاهر في مورد Foundry لديك بالضبط؛ اسم النموذج في الكتالوج واسم النشر ليسا بالضرورة متطابقين.
+حقل نقطة النهاية وحقل النشر فارغان عمدًا: أدخل نقطة النهاية واسم النشر الظاهرين في مورد Foundry لديك بالضبط. لا توجد نقطة نهاية قديمة أو بيانات اعتماد مضمّنة، واسم النموذج في الكتالوج واسم النشر ليسا بالضرورة متطابقين.
 
 ### متطلبات البناء
 
@@ -163,8 +185,14 @@ python3 -m unittest -v test_career_ops.py test_chimera_job_pipeline.py test_chim
 
 ### ملاحظات التطوير
 
-- شغّل اختبارات قواعد Firestore بأمر `npm ci && npm run test:firestore` (يتطلب JDK 17 للمحاكي).
+- شغّل اختبارات الويب وفحص الأنواع بأوامر `npm test` و`npm run lint` و`npm run typecheck`.
+- شغّل وضعي قاعدة البيانات المضمّنة بأمر `npm run check:pglite`.
+- شغّل مجموعة PostgreSQL الحقيقية المؤقتة بأمر `npm run check:postgres`. تنشئ المجموعة ثم تحذفها ولا تقرأ أي قاعدة خارجية أو تعدّلها.
+- ثبّت Chromium بأمر `npx playwright install chromium`، ثم شغّل `npm run check:postgres:browser` و`npm run test:e2e`. يتحقّق الأمر الأول أيضاً في المتصفح من عزل ملفي Alice وBob بجلسات اختبار موقّعة يدوياً، وليس عبر Google OAuth.
+- شغّل اختبارات قواعد Firestore بأمر `npm ci && npm run test:firestore` (يتطلب JDK 17 للمحاكي الرسمي).
 - شغّل فحوصات أندرويد بأمر `./gradlew :app:testDebugUnitTest :app:assembleDebug`.
+- على بيئة بناء Linux x86_64 يشغّل الأمر `bash scripts/build-android-preview.sh` اختبارات debug وينشئ APK ويتحقّق من توقيعه داخل مجلد `artifacts/` المتجاهل. قدّم ملف `app/google-services.json` الحقيقي أو `GOOGLE_SERVICES_JSON_B64`. ويُنشئ `ALLOW_PLACEHOLDER_FIREBASE=true` نسخة debug للواجهة فقط؛ ولا يعمل تسجيل الدخول أو Firestore بالإعدادات المؤقتة. يرفض السكربت deployments الخاصة بالإنتاج.
+- ابنِ صورة Node المستقلة بأمر `docker build -t dawam-local .`. وللعرض المحلي الصريح فقط شغّلها بأمر `docker run --rm -p 8080:8080 -e VITE_AUTH_ENABLED=false dawam-local`؛ لا تكشف وضع المصادقة المعطّل كتطبيق متعدد المستخدمين. تستخدم الصورة إعداد Nitro ‏`node-server` وتثبّت اعتماديات التشغيل لترحيل قاعدة البيانات عند البدء.
 - أبقِ بيانات التواصل الشخصية في ملف المستخدم الخاص، وليس في الشيفرة المصدرية.
 - لا ترفع أبدًا مفاتيح API أو إعدادات Firebase أو مفاتيح التوقيع أو ملفات البيئة المحلية.
 - ذاكرة Gradle المؤقتة ومخرجات البناء مستثناة من المستودع.

@@ -3,20 +3,35 @@
   "private": true,
   "sideEffects": false,
   "type": "module",
+  "engines": {
+    "node": ">=24.12.0"
+  },
   "overrides": {
-    "nf3": "0.3.17"
+    "nf3": "0.3.17",
+    "archiver-utils": {
+      "glob": "15.0.8"
+    },
+    "exegesis": {
+      "glob": "15.0.8"
+    }
   },
   "scripts": {
     "dev": "node scripts/with-app-env.mjs vite dev --host 0.0.0.0 --port 8080",
     "build": "node scripts/with-app-env.mjs vite build && npm run db:migrate",
-    "db:migrate": "node scripts/migrate.mjs",
+    "db:migrate": "node scripts/with-app-env.mjs node scripts/migrate.mjs",
     "build:dev": "node scripts/with-app-env.mjs vite build --mode development",
     "preview": "node scripts/with-app-env.mjs vite preview",
     "preview:restart": "node scripts/preview.mjs restart",
     "preview:stop": "node scripts/preview.mjs stop",
     "typecheck": "tsc --noEmit",
     "check:auth": "node scripts/check-auth-invariant.mjs",
-    "test": "node --test 'scripts/**/*.test.mjs' && node --experimental-strip-types --test src/lib/app-data/app-data.test.ts src/lib/app-data/readiness-schedule.test.ts src/lib/auth/gate-identity.test.ts src/lib/auth/sign-in-gate.test.ts src/lib/preview-path-prefix.test.ts src/lib/chimera-client.test.ts src/lib/career-persistence.test.ts src/lib/ai-analyzer.test.ts",
+    "check:auth:ci": "node scripts/check-auth-with-dev-server.mjs",
+    "check:firebase": "node scripts/check-firebase-config.mjs",
+    "check:native-design": "node scripts/check-native-design.mjs",
+    "check:pglite": "node scripts/check-pglite.mjs auth-off && node scripts/check-pglite.mjs auth-on",
+    "check:postgres": "node scripts/check-postgres.mjs",
+    "check:postgres:browser": "node scripts/check-postgres.mjs --browser",
+    "test": "node --test 'scripts/**/*.test.mjs' && node --experimental-strip-types --test src/lib/app-data/app-data.test.ts src/lib/app-data/readiness-schedule.test.ts src/lib/auth/gate-identity.test.ts src/lib/auth/request-context.test.ts src/lib/auth/status.test.ts src/lib/auth/sign-in-gate.test.ts src/lib/auth/auth-url.test.ts src/lib/auth/preview-host.test.ts src/lib/auth/request-host.test.ts src/lib/preview-path-prefix.test.ts src/lib/url-utils.test.ts src/lib/chimera-client.test.ts src/lib/career-persistence.test.ts src/lib/connector-rate-limit.test.ts src/lib/job-store.test.ts src/lib/live-jobs.test.ts src/lib/ai-analyzer.test.ts",
     "test:e2e": "node scripts/e2e-dawam.mjs",
     "test:firestore": "firebase emulators:exec --only firestore --project demo-no-project \"node --test firestore.test.cjs\"",
     "lint": "eslint .",
@@ -53,7 +68,7 @@
     "@tanstack/react-table": "^8.21.0",
     "@tanstack/router-plugin": "^1.168.0",
     "@vitejs/plugin-react": "^5.2.0",
-    "better-auth": "~1.6.30",
+    "better-auth": "~1.7.31",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
@@ -82,8 +97,9 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.20.0",
-    "@firebase/rules-unit-testing": "5.0.2",
-    "@types/node": "^22.16.5",
+    "@firebase/rules-unit-testing": "6.0.0",
+    "@serve-tools/postgres": "0.1.0",
+    "@types/node": "^24.12.0",
     "@types/pg": "^8.11.10",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
@@ -92,8 +108,8 @@
     "eslint-plugin-prettier": "^5.2.6",
     "eslint-plugin-react-hooks": "^5.2.0",
     "eslint-plugin-react-refresh": "^0.4.20",
-    "firebase": "12.19.0",
-    "firebase-tools": "15.38.1",
+    "firebase": "13.5.1",
+    "firebase-tools": "16.0.1",
     "globals": "^15.15.0",
     "playwright": "^1.62.0",
     "prettier": "^3.4.0",

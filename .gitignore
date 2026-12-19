@@ -42,6 +42,7 @@ __pycache__/
 # Android / Gradle generated output
 .gradle/
 **/build/
+/artifacts/
 local.properties
 *.iml
 .idea/

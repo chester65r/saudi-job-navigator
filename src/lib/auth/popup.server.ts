@@ -16,7 +16,9 @@
  * React route here paints the full app shell in the popup. The opener lives in
  * `client.ts` (`signIn` → `openSignInPopup`).
  */
-import { auth, SESSION_TOKEN_COOKIE } from "./server";
+import { AUTH_PATH_PREFIX, authForRequest, SESSION_TOKEN_COOKIE } from "./server";
+import { canonicalizeAuthRequest } from "./request-host.server";
+import { matchAuthRequest } from "./auth-url";
 
 /** Message shape the popup posts to the opener (must match `client.ts`). */
 type PopupMessage = {
@@ -29,7 +31,22 @@ type PopupMessage = {
  * Handle `GET /auth/popup`. Invoked by the Vite `authPopupPlugin` (dev / live
  * preview). Do not re-export this from a React route file.
  */
-export async function handleAuthPopupRequest(request: Request): Promise<Response> {
+export async function handleAuthPopupRequest(rawRequest: Request): Promise<Response> {
+  // Also protect direct callers; the main dispatcher canonicalizes before this
+  // handler, and repeating the idempotent handoff keeps this export fail-closed.
+  const request = canonicalizeAuthRequest(rawRequest);
+  if (!request) {
+    return new Response("Forbidden", {
+      status: 403,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  }
+  if (request.method.toUpperCase() !== "GET") {
+    return new Response("Method Not Allowed", {
+      status: 405,
+      headers: { "content-type": "text/plain; charset=utf-8", allow: "GET" },
+    });
+  }
   const url = new URL(request.url);
   const done = url.searchParams.get("done") === "1";
 
@@ -60,16 +77,21 @@ export async function handleAuthPopupRequest(request: Request): Promise<Response
   }
 
   // Stay first-party for the callback so the session cookie lands in THIS popup.
-  const back = `${url.origin}/auth/popup?done=1`;
+  const match = matchAuthRequest(request, AUTH_PATH_PREFIX);
+  const prefix = match?.prefix ?? "";
+  const back = `${url.origin}${prefix}/auth/popup?done=1`;
   try {
-    const apiRes = await auth.api.signInWithOAuth2({
+    const apiRes = await authForRequest(request).api.signInSocial({
       body: {
-        providerId,
+        provider: providerId,
         callbackURL: back,
         errorCallbackURL: `${back}&error=1`,
+        // The popup performs the redirect itself so it can forward OAuth state
+        // cookies and return a consistent response to the Vite middleware.
+        disableRedirect: true,
       },
-      // Forward the preview host so Better Auth derives the correct baseURL /
-      // redirect_uri for the dynamic `*.grok-sandbox.com` origin.
+      // Forward the validated public host so Better Auth derives the correct
+      // baseURL / redirect_uri for the exact eligible preview origin.
       headers: request.headers,
       asResponse: true,
     });

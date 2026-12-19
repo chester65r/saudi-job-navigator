@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
-import { getRequest } from "@tanstack/react-start/server";
 import {
   assertSameSiteRequest,
   CrossSiteRequestError,
 } from "../auth/isolation.server.ts";
+import {
+  MissingRequestContextError,
+  tryGetRequestContext,
+} from "../auth/request-context.server.ts";
 import { env, isWorkspacePreview } from "../env.server.ts";
 import { assertAppDataServerOnly } from "./server-only.ts";
 import {
@@ -32,7 +35,25 @@ type InboundContext = {
 
 function connectorsBaseFor(publicHost: string | null): string | null {
   const explicit = env("GROK_CONNECTORS_URL");
-  if (explicit) return explicit.replace(/\/+$/, "");
+  if (explicit) {
+    try {
+      const url = new URL(explicit);
+      const localHttp = url.protocol === "http:" && isLoopbackHost(url.hostname);
+      if (
+        (url.protocol !== "https:" && !localHttp) ||
+        !url.hostname ||
+        url.username ||
+        url.password ||
+        url.search ||
+        url.hash
+      ) {
+        return null;
+      }
+      return url.href.replace(/\/+$/, "");
+    } catch {
+      return null;
+    }
+  }
 
   const host = publicHost?.toLowerCase();
   if (!host || isLoopbackHost(host)) return null;
@@ -49,11 +70,7 @@ function connectorsBaseFor(publicHost: string | null): string | null {
 }
 
 function tryGetRequest(): Request | null {
-  try {
-    return getRequest() ?? null;
-  } catch {
-    return null;
-  }
+  return tryGetRequestContext();
 }
 
 function inboundContext(): InboundContext {
@@ -118,6 +135,43 @@ type GateJson = {
   loginUrl?: string;
 };
 
+async function readLimitedGateText(response: Response): Promise<string> {
+  const maxBytes = 1_000_000;
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new Error("connector response too large");
+  }
+  if (!response.body) {
+    const text = await response.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new Error("connector response too large");
+    }
+    return text;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error("connector response too large");
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 async function gatePost(
   ctx: InboundContext,
   body: Record<string, unknown>,
@@ -151,10 +205,11 @@ async function gatePost(
     headers,
     body: JSON.stringify(body),
     redirect: "manual",
+    signal: AbortSignal.timeout(10_000),
   });
 
   let json: GateJson = {};
-  const text = await res.text();
+  const text = await readLimitedGateText(res);
   if (text) {
     try {
       json = JSON.parse(text) as GateJson;
@@ -248,10 +303,13 @@ function crossSiteBlockedResult(): CallToolResult | null {
     assertSameSiteRequest();
     return null;
   } catch (e) {
-    if (e instanceof CrossSiteRequestError) {
+    if (
+      e instanceof CrossSiteRequestError ||
+      e instanceof MissingRequestContextError
+    ) {
       return { ok: false, data: null, errorMessage: e.message };
     }
-    return null;
+    throw e;
   }
 }
 
@@ -405,8 +463,11 @@ export async function callTool(
     if (status >= 400 && json.ok !== true) {
       return fail(json.errorMessage ?? `HTTP ${status}`);
     }
-    if (json.ok === false) {
-      return fail(json.errorMessage ?? "tool error");
+    if (status < 200 || status >= 300) {
+      return fail(`Unexpected connector HTTP status ${status}`);
+    }
+    if (json.ok !== true) {
+      return fail(json.errorMessage ?? "Invalid connector response");
     }
     return { ok: true, data: json.data ?? null };
   } catch (e) {

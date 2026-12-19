@@ -110,6 +110,8 @@ function main(argv) {
     console.error("usage: node scripts/with-app-env.mjs <command> [args…]");
     process.exit(2);
   }
+  // Proxy trust is deliberately not inferred from sandbox/platform metadata.
+  // A deployer must opt in only when its trusted proxy supplies both headers.
   const env = mergeAppEnv(readAppEnv(projectRoot()), process.env);
   const child = spawn(command, args, { stdio: "inherit", env });
   // The dev server is long-running and is stopped by signalling this wrapper.

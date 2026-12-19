@@ -96,4 +96,88 @@ describe("chimera-client", () => {
     const res = await callChimeraHealth(mockFetch, { CHIMERA_API_URL: "http://127.0.0.1:8765" });
     assert.deepEqual(res, { ok: true, data: { status: "ok" } });
   });
+
+  it("rejects remote plain HTTP and credentialed or short-token configuration", () => {
+    assert.deepEqual(
+      getChimeraConfig({
+        CHIMERA_API_URL: "http://chimera.example.com",
+        CHIMERA_API_TOKEN: "a".repeat(32),
+      }),
+      {},
+    );
+    assert.deepEqual(
+      getChimeraConfig({
+        CHIMERA_API_URL: "https://user:secret@chimera.example.com",
+        CHIMERA_API_TOKEN: "a".repeat(32),
+      }),
+      {},
+    );
+    assert.deepEqual(
+      getChimeraConfig({ CHIMERA_API_URL: "https://chimera.example.com", CHIMERA_API_TOKEN: "short" }),
+      {},
+    );
+    assert.equal(
+      getChimeraConfig({
+        CHIMERA_API_URL: "https://chimera.example.com/base/",
+        CHIMERA_API_TOKEN: "a".repeat(32),
+      }).baseUrl,
+      "https://chimera.example.com/base",
+    );
+  });
+
+  it("rejects invalid job URLs, excessive text, and invalid salary ranges", () => {
+    const base = { company_name: "STC", role_title: "Engineer", location: "Riyadh" };
+    assert.equal(normalizeChimeraPayload({ ...base, job_url: "javascript:alert(1)" }).ok, false);
+    assert.equal(normalizeChimeraPayload({ ...base, job_url: "http://example.com/job" }).ok, false);
+    assert.equal(normalizeChimeraPayload({ ...base, job_description: "x".repeat(20_001) }).ok, false);
+    assert.equal(
+      normalizeChimeraPayload({ ...base, published_salary_min: 20_000, published_salary_max: 10_000 }).ok,
+      false,
+    );
+    assert.equal(normalizeChimeraPayload({ ...base, required_years_exp: Number.NaN }).ok, false);
+  });
+
+  it("does not follow redirects or coerce string authorization flags", async () => {
+    let calls = 0;
+    const redirectFetch = (async () => {
+      calls += 1;
+      return new Response(null, { status: 302, headers: { location: "https://evil.example/collect" } });
+    }) as typeof fetch;
+    const redirected = await callChimeraEvaluate(
+      { company_name: "STC", role_title: "Engineer", location: "Riyadh" },
+      redirectFetch,
+      { CHIMERA_API_URL: "https://chimera.example.com", CHIMERA_API_TOKEN: "a".repeat(32) },
+    );
+    assert.equal(redirected.ok, false);
+    assert.equal(calls, 1);
+
+    for (const [flag, expected] of [["false", false], ["true", false], [true, true]] as const) {
+      const mockFetch = (async () =>
+        new Response(JSON.stringify({ decision: "review", submission_authorized: flag }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as typeof fetch;
+      const result = await callChimeraEvaluate(
+        { company_name: "STC", role_title: "Engineer", location: "Riyadh" },
+        mockFetch,
+        { CHIMERA_API_URL: "https://chimera.example.com", CHIMERA_API_TOKEN: "a".repeat(32) },
+      );
+      assert.equal(result.ok, true);
+      if (result.ok) assert.equal(result.data.submission_authorized, expected);
+    }
+  });
+
+  it("bounds streamed JSON responses", async () => {
+    const mockFetch = (async () =>
+      new Response(JSON.stringify({ decision: "review", reasons: ["x".repeat(70_000)] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch;
+    const result = await callChimeraEvaluate(
+      { company_name: "STC", role_title: "Engineer", location: "Riyadh" },
+      mockFetch,
+      { CHIMERA_API_URL: "https://chimera.example.com", CHIMERA_API_TOKEN: "a".repeat(32) },
+    );
+    assert.equal(result.ok, false);
+  });
 });

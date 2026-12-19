@@ -1,3 +1,5 @@
+import { readJsonLimited } from "./json-http.ts";
+
 export type AiProvider = "gemini" | "xai" | "local";
 
 export type JobAnalysisInput = {
@@ -200,19 +202,20 @@ async function callLlmJson(
     const timer = setTimeout(() => controller.abort(), 12000);
     try {
       const res = await fetchImpl(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
             generationConfig: { responseMimeType: "application/json", maxOutputTokens: 700 },
           }),
           signal: controller.signal,
+          redirect: "manual",
         },
       );
       if (res.ok) {
-        const body = (await res.json()) as {
+        const body = (await readJsonLimited(res)) as {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
         };
         const text = body.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
@@ -243,9 +246,10 @@ async function callLlmJson(
           messages: [{ role: "user", content: prompt }],
         }),
         signal: controller.signal,
+        redirect: "manual",
       });
       if (res.ok) {
-        const body = (await res.json()) as {
+        const body = (await readJsonLimited(res)) as {
           choices?: Array<{ message?: { content?: string } }>;
         };
         const text = body.choices?.[0]?.message?.content ?? "";

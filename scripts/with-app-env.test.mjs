@@ -59,6 +59,36 @@ test("an explicit process-env override wins over the file", () => {
   assert.equal(merged.PATH, "/usr/bin");
 });
 
+test("sandbox metadata never enables proxy trust implicitly", async () => {
+  const env = { ...process.env, E2B_SANDBOX: "1" };
+  delete env.AUTH_TRUST_PROXY_HEADERS;
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [
+      WRAPPER,
+      process.execPath,
+      "-e",
+      "process.stdout.write(String(process.env.AUTH_TRUST_PROXY_HEADERS));",
+    ],
+    { env },
+  );
+  assert.equal(stdout, "undefined");
+});
+
+test("an explicit proxy-trust setting is preserved", async () => {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [
+      WRAPPER,
+      process.execPath,
+      "-e",
+      "process.stdout.write(String(process.env.AUTH_TRUST_PROXY_HEADERS));",
+    ],
+    { env: { ...process.env, E2B_SANDBOX: "1", AUTH_TRUST_PROXY_HEADERS: "false" } },
+  );
+  assert.equal(stdout, "false");
+});
+
 const skipMissingAppEnv = existsSync(join(projectRoot(), APP_ENV_REL_PATH))
   ? false
   : `${APP_ENV_REL_PATH} not present in repository`;
