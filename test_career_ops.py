@@ -289,6 +289,56 @@ class CareerOpsTestCase(unittest.TestCase):
         self.assertEqual(self.evaluate().decision, "PATH_B_REVIEW")
         self.assertEqual(count_submissions_on_riyadh_date(self.conn, day), MAX_DAILY_APPLICATIONS)
 
+    def test_confirmed_submission_counts_on_confirmation_day_not_reservation_day(self):
+        app_id = self.add_application("Next Day Employer", "Account Manager", status="PENDING_REVIEW")
+        day_one = datetime(2026, 12, 9, 20, 30, tzinfo=timezone.utc)  # 23:30 Riyadh
+        day_two = datetime(2026, 12, 9, 21, 30, tzinfo=timezone.utc)  # 00:30 Riyadh next day
+        ok, message = reserve_submission_slot(
+            self.conn, app_id, "next-day-confirm-01", user_approved=True, now=day_one
+        )
+        self.assertTrue(ok, message)
+        ok, message = record_submission_confirmation(
+            self.conn, "next-day-confirm-01", "external confirmation", now=day_two
+        )
+        self.assertTrue(ok, message)
+        self.assertEqual(count_submissions_on_riyadh_date(self.conn, day_one.astimezone(ZoneInfo("Asia/Riyadh")).date()), 0)
+        self.assertEqual(count_submissions_on_riyadh_date(self.conn, day_two.astimezone(ZoneInfo("Asia/Riyadh")).date()), 1)
+
+    def test_already_submitted_legacy_application_cannot_be_reserved_again(self):
+        app_id = self.add_application(
+            "Legacy Submitted Employer", "Account Manager",
+            status="SUBMITTED", submitted_at="2026-12-09T12:00:00+00:00",
+        )
+        ok, message = reserve_submission_slot(
+            self.conn, app_id, "legacy-submitted-01", user_approved=True
+        )
+        self.assertFalse(ok)
+        self.assertIn("already has a recorded submission", message)
+
+    def test_oracle_denylist_is_scoped_to_oracle_recruiting(self):
+        allowed = self.evaluate(external_job_id="1053", ats_platform="Workday")
+        blocked = self.evaluate(external_job_id="1053", ats_platform="Oracle Recruiting")
+        self.assertEqual(allowed.decision, "PATH_A_AUTO")
+        self.assertEqual(blocked.decision, "REJECT")
+
+    def test_external_job_ids_are_scoped_to_employer_and_ats(self):
+        self.add_application(
+            "Different Employer", "Key Account Manager",
+            external_id="shared-req-17",
+        )
+        different_employer = self.evaluate(
+            external_job_id="shared-req-17", ats_platform="ATS"
+        )
+        self.assertEqual(different_employer.decision, "PATH_A_AUTO")
+        self.add_application(
+            "Example Employer", "Business Development Manager",
+            external_id="same-employer-req-18",
+        )
+        same_employer_same_ats = self.evaluate(
+            external_job_id="same-employer-req-18", ats_platform="ATS"
+        )
+        self.assertEqual(same_employer_same_ats.decision, "REJECT")
+
     def test_submission_reservation_requires_approval_and_is_idempotent(self):
         application_id = self.add_application("Approval Employer", "Account Manager", status="PENDING_REVIEW")
         denied, _ = reserve_submission_slot(self.conn, application_id, "request-0001", user_approved=False)

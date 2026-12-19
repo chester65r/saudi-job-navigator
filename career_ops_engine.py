@@ -766,20 +766,41 @@ def _local_today(now: Optional[datetime] = None) -> date:
 
 
 def count_submissions_on_riyadh_date(conn: sqlite3.Connection, local_day: date) -> int:
-    """Count verified submissions and active reservations by Riyadh calendar date."""
+    """Count actual submissions on their confirmation date and active reservations on reservation date."""
     count = 0
-    rows = conn.execute("SELECT id, status, submitted_at FROM applications WHERE submitted_at IS NOT NULL").fetchall()
-    slotted_ids = {row["application_id"] for row in conn.execute("SELECT application_id FROM application_submission_slots WHERE status='SUBMITTED'")}
+    rows = conn.execute(
+        "SELECT id, submitted_at FROM applications WHERE submitted_at IS NOT NULL"
+    ).fetchall()
+    slotted_ids = {
+        row["application_id"]
+        for row in conn.execute(
+            "SELECT application_id FROM application_submission_slots WHERE status='SUBMITTED'"
+        )
+    }
     for row in rows:
         if row["id"] in slotted_ids:
             continue
         moment = _as_aware_datetime(row["submitted_at"])
         if moment and moment.astimezone(RIYADH).date() == local_day:
             count += 1
-    count += int(conn.execute(
-        "SELECT COUNT(*) FROM application_submission_slots WHERE local_date=? AND status IN ('RESERVED','SUBMITTED')",
-        (local_day.isoformat(),),
-    ).fetchone()[0])
+
+    slots = conn.execute(
+        """SELECT application_id, local_date, status, submitted_at
+           FROM application_submission_slots
+           WHERE status IN ('RESERVED','SUBMITTED')"""
+    ).fetchall()
+    for slot in slots:
+        if slot["status"] == "RESERVED":
+            if slot["local_date"] == local_day.isoformat():
+                count += 1
+            continue
+        # Confirmed submissions count on the actual confirmation date, not the
+        # earlier reservation date. Missing/malformed timestamps are conservatively
+        # counted on the reservation date so they cannot create extra capacity.
+        moment = _as_aware_datetime(slot["submitted_at"])
+        slot_day = moment.astimezone(RIYADH).date() if moment else None
+        if slot_day == local_day or (slot_day is None and slot["local_date"] == local_day.isoformat()):
+            count += 1
     return count
 
 
@@ -813,10 +834,20 @@ def reserve_submission_slot(
                 return True, "Existing reservation returned idempotently"
             conn.rollback()
             return False, "Idempotency key is already bound to another or closed reservation"
-        app = conn.execute("SELECT status FROM applications WHERE id=?", (application_id,)).fetchone()
+        app = conn.execute(
+            "SELECT status, submitted_at, confirmation_evidence FROM applications WHERE id=?",
+            (application_id,),
+        ).fetchone()
         if not app:
             conn.rollback()
             return False, "Application record does not exist"
+        if (
+            str(app["status"] or "").upper() in {"SUBMITTED", "CONFIRMED", "INTERVIEW", "REJECTED"}
+            or app["submitted_at"] is not None
+            or app["confirmation_evidence"]
+        ):
+            conn.rollback()
+            return False, "This application already has a recorded submission or terminal outcome"
         prior = conn.execute("SELECT status FROM application_submission_slots WHERE application_id=? AND status IN ('RESERVED','SUBMITTED')", (application_id,)).fetchone()
         if prior:
             conn.rollback()
@@ -946,8 +977,14 @@ def _evaluate_job_and_application(
     for stopped_company, stopped_role in IMMEDIATE_STOP_COMPANY_ROLES:
         if _contains_phrase(norm_company, stopped_company) and _contains_phrase(norm_role, stopped_role):
             return EvaluationResult("REJECT", ["Immediate-stop company/role exclusion matched"])
-    if external_job_id and str(external_job_id).strip() in IMMEDIATE_STOP_ORACLE_IDS:
-        return EvaluationResult("REJECT", ["Immediate-stop external job identifier matched"])
+    # Oracle requisition IDs are only meaningful within Oracle Recruiting.
+    # Do not apply this deny-list to identifiers supplied by other ATS providers.
+    if (
+        external_job_id
+        and "oracle" in normalize_text(ats_platform)
+        and str(external_job_id).strip() in IMMEDIATE_STOP_ORACLE_IDS
+    ):
+        return EvaluationResult("REJECT", ["Immediate-stop Oracle requisition identifier matched"])
     for keyword in SKIP_ROLE_KEYWORDS:
         if _contains_phrase(norm_role, keyword):
             return EvaluationResult("REJECT", [f"Excluded role keyword matched: {keyword}"])
@@ -962,7 +999,8 @@ def _evaluate_job_and_application(
     cutoff = now_utc - timedelta(days=DEDUPE_DAYS)
     past = conn.execute(
         """SELECT a.id, a.status, a.created_at, a.submitted_at, e.name AS employer_name,
-                  e.normalized_name, j.normalized_title, j.external_job_id, j.job_url
+                  e.normalized_name, j.normalized_title, j.external_job_id, j.job_url,
+                  j.ats_platform
            FROM applications a JOIN employers e ON e.id=a.employer_id
            JOIN jobs j ON j.id=a.job_id"""
     ).fetchall()
@@ -970,8 +1008,6 @@ def _evaluate_job_and_application(
     for row in past:
         if row["status"] == "SKIPPED":
             continue
-        if external_job_id and row["external_job_id"] and str(row["external_job_id"]).strip() == str(external_job_id).strip():
-            return EvaluationResult("REJECT", [f"Duplicate external listing already recorded (application #{row['id']})"])
         if job_url and row["job_url"] and normalize_text(row["job_url"]) == normalize_text(job_url):
             return EvaluationResult("REJECT", [f"Duplicate listing URL already recorded (application #{row['id']})"])
         same_company = (
@@ -980,6 +1016,13 @@ def _evaluate_job_and_application(
         )
         if not same_company:
             continue
+        same_ats = normalize_text(row["ats_platform"] or "") == normalize_text(ats_platform or "")
+        if (
+            external_job_id and row["external_job_id"]
+            and str(row["external_job_id"]).strip() == str(external_job_id).strip()
+            and same_ats
+        ):
+            return EvaluationResult("REJECT", [f"Duplicate external listing already recorded for this employer and ATS (application #{row['id']})"])
         if normalize_text(row["normalized_title"]) == norm_role:
             return EvaluationResult("REJECT", [f"Company/title duplicate is permanently blocked (application #{row['id']})"])
         if row["submitted_at"]:

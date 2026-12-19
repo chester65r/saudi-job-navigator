@@ -36,6 +36,12 @@ dist-ssr
 
 
 # Python generated output
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
 __pycache__/
 *.py[cod]
 
