@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WorkHistory
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -42,6 +43,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -147,7 +149,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
+        configureAppCheck(this)
         extractSharedText(intent)
         enableEdgeToEdge()
 
@@ -177,7 +179,7 @@ class MainActivity : ComponentActivity() {
         val extraText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
         val combined = listOf(subject, extraText).filter { it.isNotEmpty() }.joinToString("\n")
         if (combined.isNotEmpty()) {
-            sharedJobText.value = combined
+            sharedJobText.value = combined.take(20_000)
         }
     }
 }
@@ -190,9 +192,27 @@ private fun AppContent(
     val auth = Firebase.auth
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
+    val previousUserId = remember { mutableStateOf<String?>(user?.uid) }
+    val accountChanging = previousUserId.value != user?.uid
+    LaunchedEffect(user?.uid) {
+        val previous = previousUserId.value
+        if (previous != user?.uid) {
+            // Text shared under one account must not appear after sign-out, during
+            // a direct switch, or when signing in after a signed-out share.
+            // Initial delivery while already signed in is preserved.
+            onConsumeSharedText()
+        }
+        previousUserId.value = user?.uid
+    }
 
     if (user == null) {
         AuthScreen(onAuthSuccess = {})
+    } else if (accountChanging) {
+        // Do not compose the new account's ViewModel with the previous account's
+        // still-unconsumed shared text while the clearing effect is pending.
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
     } else {
         val uid = user.uid
         key(uid) {
@@ -205,7 +225,7 @@ private fun AppContent(
                         }
                         val databaseId = app.getString(R.string.firestore_database_id)
                         val db = FirebaseFirestore.getInstance(databaseId)
-                        val aiSettings = FoundrySettingsStore(app)
+                        val aiSettings = FoundrySettingsStore(app, uid)
                         MainViewModel(
                             repository = FirestoreRepository(db),
                             jobSearchClient = JobSearchClient { aiSettings.readJSearchApiKey() },
@@ -493,7 +513,7 @@ private fun WazifatiApp(
                         }
 
                         composable(ROUTE_AI_SETTINGS) {
-                            val store = remember(context) { FoundrySettingsStore(context) }
+                            val store = remember(context, uid) { FoundrySettingsStore(context, uid) }
                             AiSettingsScreen(store = store)
                         }
 

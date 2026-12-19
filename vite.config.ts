@@ -11,6 +11,32 @@ import { grokPwaPlugin } from "./scripts/grok-pwa-plugin.mjs";
 // @ts-expect-error JS plugin alongside the TS vite config
 import { appEnvPlugin } from "./scripts/app-env-plugin.mjs";
 import { isMigrationFile } from "./scripts/migration-plan.mjs";
+import {
+  PREVIEW_HOST_PATTERNS,
+  configuredAuthHostPatterns,
+  viteAuthHostPattern,
+} from "./src/lib/auth/preview-host.ts";
+
+function resolveNitroPreset(): "vercel" | "node-server" {
+  const configured = process.env.NITRO_PRESET?.trim();
+  if (!configured || configured === "vercel") return "vercel";
+  if (configured === "node-server") return configured;
+  throw new Error(`Unsupported NITRO_PRESET: ${configured}; use vercel or node-server`);
+}
+
+const NITRO_PRESET = resolveNitroPreset();
+const configuredAuthURL = process.env.BETTER_AUTH_URL?.trim();
+const explicitAuthHost = configuredAuthURL
+  ? new URL(configuredAuthURL).hostname
+  : null;
+const ALLOWED_PREVIEW_HOSTS = [...new Set([
+  ...PREVIEW_HOST_PATTERNS,
+  ...configuredAuthHostPatterns().map(viteAuthHostPattern),
+  ...(explicitAuthHost ? [explicitAuthHost] : []),
+  "localhost",
+  "127.0.0.1",
+  "[::1]",
+])];
 
 /** The files `src/lib/db.ts` globs — same directory, same non-recursive scope. */
 function hasGlobbedMigrations(root: string): boolean {
@@ -52,45 +78,38 @@ function pgliteBootstrapPlugin(): Plugin {
 }
 
 /**
- * Live-preview OAuth popup — handled HERE so the agent never has to create a
- * `/auth/popup` route (and cannot break it by scaffolding a React page that
- * paints the full app shell in the popup).
- *
- * `signIn` (client.ts) opens `/auth/popup?providerId=…` in a top-level window.
- * This middleware runs before TanStack Start, calls `handleAuthPopupRequest`,
- * and returns the 302 / completion HTML. Deployed apps do not use the popup
- * (full-page OAuth redirect), so `apply: "serve"` is enough.
+ * Dispatch root and path-mounted auth endpoints before TanStack Start / SPA
+ * fallback. The production equivalent is server/middleware/auth.ts.
  */
-function authPopupPlugin(): Plugin {
+function authDispatchPlugin(): Plugin {
   return {
-    name: "app-builder:auth-popup",
+    name: "app-builder:auth-dispatch",
     apply: "serve",
     configureServer(server) {
-      // Register immediately (not in a returned post-hook) so we run BEFORE
-      // TanStack Start / the SPA HTML fallback. A model-authored
-      // `src/routes/auth/popup.tsx` React page must never win this path.
       server.middlewares.use(async (req, res, next) => {
         try {
           const rawUrl = req.url ?? "";
           const pathOnly = rawUrl.split("?", 1)[0] ?? "";
-          if (pathOnly !== "/auth/popup") {
+          const isAuthPath =
+            /(?:^|\/)api\/auth(?:\/|$)/.test(pathOnly) ||
+            /(?:^|\/)auth\/popup\/?$/.test(pathOnly);
+          if (!isAuthPath) {
             next();
             return;
           }
-          if ((req.method ?? "GET").toUpperCase() !== "GET") {
-            res.statusCode = 405;
-            res.setHeader("content-type", "text/plain; charset=utf-8");
-            res.end("Method Not Allowed");
-            return;
-          }
 
-          const host = String(
-            req.headers["x-forwarded-host"] ?? req.headers.host ?? "localhost:8080",
-          );
+          const forwardedHost = req.headers["x-forwarded-host"];
+          const host = String(forwardedHost ?? req.headers.host ?? "");
           const proto = String(
             req.headers["x-forwarded-proto"] ??
               ((req.socket as { encrypted?: boolean } | undefined)?.encrypted ? "https" : "http"),
           );
+          if (!host || !rawUrl.startsWith("/")) {
+            res.statusCode = 403;
+            res.setHeader("content-type", "text/plain; charset=utf-8");
+            res.end("Forbidden");
+            return;
+          }
           const requestHeaders = new Headers();
           for (const [key, value] of Object.entries(req.headers)) {
             if (value === undefined) continue;
@@ -100,41 +119,41 @@ function authPopupPlugin(): Plugin {
               requestHeaders.set(key, value);
             }
           }
-          // Ensure Host is the public preview host so Better Auth's dynamic
-          // baseURL / redirect_uri match the popup origin.
-          if (!requestHeaders.has("host")) requestHeaders.set("host", host);
 
-          const request = new Request(`${proto}://${host}${rawUrl}`, {
-            method: "GET",
+          const method = (req.method ?? "GET").toUpperCase();
+          const init: RequestInit & { duplex?: "half" } = {
+            method,
             headers: requestHeaders,
-          });
-
-          const mod = (await server.ssrLoadModule("/src/lib/auth/popup.server.ts")) as {
-            handleAuthPopupRequest: (req: Request) => Promise<Response>;
           };
-          const response = await mod.handleAuthPopupRequest(request);
+          if (method !== "GET" && method !== "HEAD") {
+            init.body = req as unknown as BodyInit;
+            init.duplex = "half";
+          }
+          const request = new Request(`${proto}://${host}${rawUrl}`, init);
+          const mod = (await server.ssrLoadModule("/src/lib/auth/handler.server.ts")) as {
+            dispatchAuthRequest: (req: Request) => Promise<Response | null>;
+          };
+          const response = await mod.dispatchAuthRequest(request);
+          if (!response) {
+            res.statusCode = 404;
+            res.end("Not Found");
+            return;
+          }
 
           res.statusCode = response.status;
-          // Preserve multiple Set-Cookie headers (OAuth state + session).
-          const setCookies =
-            typeof response.headers.getSetCookie === "function"
-              ? response.headers.getSetCookie()
-              : [];
+          const setCookies = response.headers.getSetCookie();
           response.headers.forEach((value, key) => {
             if (key.toLowerCase() === "set-cookie") return;
             res.setHeader(key, value);
           });
-          for (const cookie of setCookies) {
-            res.appendHeader("set-cookie", cookie);
-          }
-          const body = Buffer.from(await response.arrayBuffer());
-          res.end(body);
+          for (const cookie of setCookies) res.appendHeader("set-cookie", cookie);
+          res.end(Buffer.from(await response.arrayBuffer()));
         } catch (err) {
-          console.error("[app-builder] /auth/popup handler failed:", err);
+          console.error("[app-builder] auth handler failed:", err);
           if (!res.headersSent) {
             res.statusCode = 500;
             res.setHeader("content-type", "text/plain; charset=utf-8");
-            res.end("auth popup failed");
+            res.end("auth request failed");
           }
         }
       });
@@ -150,17 +169,33 @@ export default defineConfig(({ command, isPreview }) => ({
     host: "0.0.0.0",
     port: 8080,
     strictPort: true,
+    allowedHosts: ALLOWED_PREVIEW_HOSTS,
   },
   preview: {
-    host: "127.0.0.1",
+    host: "0.0.0.0",
     port: 8081,
     strictPort: true,
+    allowedHosts: ALLOWED_PREVIEW_HOSTS,
   },
   resolve: { tsconfigPaths: true },
+  // Nitro's Vite environment bundles dependencies by default. PGlite locates its
+  // WASM/data files relative to its own package, so keep that package external
+  // in the standalone image (where production dependencies are installed).
+  ...(NITRO_PRESET === "node-server"
+    ? {
+        environments: {
+          nitro: {
+            build: {
+              rollupOptions: { external: ["@electric-sql/pglite"] },
+            },
+          },
+        },
+      }
+    : {}),
   plugins: [
     pgliteBootstrapPlugin(),
-    // Before tanstackStart so /auth/popup never falls through to the SPA.
-    authPopupPlugin(),
+    // Before tanstackStart so auth endpoints never fall through to the SPA.
+    authDispatchPlugin(),
     // Dev-only /__app-env, read by scripts/check-auth-invariant.mjs.
     appEnvPlugin(),
     // PWA head + ?install=1 tutorial page; runs before Start/Nitro.
@@ -170,7 +205,7 @@ export default defineConfig(({ command, isPreview }) => ({
     ...(command === "build" || isPreview
       ? [
           nitro({
-            preset: "vercel",
+            preset: NITRO_PRESET,
             // Auto-registers server/middleware/* (the PWA install page +
             // manifest + head-tag middleware). Nitro v3 defaults serverDir to
             // false, so removing this silently unwires /?install=1 on deploys.

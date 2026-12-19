@@ -1,7 +1,21 @@
-import { genericOAuthClient } from "better-auth/client/plugins";
 import { createAuthClient } from "better-auth/react";
 import { runPreSignInSignOut, runSignOut } from "../../../scripts/sign-out-plan.mjs";
 import { GROK_PROVIDERS } from "./providers";
+import { isLivePreviewHostname } from "./preview-host";
+import {
+  resolveAppDestination,
+  resolveBrowserAuthURLs,
+  type BrowserAuthURLs,
+} from "./auth-url";
+
+const browserAuthURLs: BrowserAuthURLs | null = typeof window === "undefined"
+  ? null
+  : resolveBrowserAuthURLs(window.location, import.meta.env.VITE_AUTH_BASE_URL);
+
+function requiredBrowserAuthURLs(): BrowserAuthURLs {
+  if (!browserAuthURLs) throw new Error("Browser auth URLs are unavailable during SSR");
+  return browserAuthURLs;
+}
 
 /**
  * Better Auth client for this React SPA (browser-side).
@@ -18,7 +32,7 @@ import { GROK_PROVIDERS } from "./providers";
  * the visitor stays signed in.
  */
 export const authClient = createAuthClient({
-  plugins: [genericOAuthClient()],
+  baseURL: browserAuthURLs?.authBaseURL,
   fetchOptions: {
     onRequest(ctx) {
       const token = getBearerToken();
@@ -75,7 +89,7 @@ function setBearerToken(token: string | null): void {
 function inLivePreview(): boolean {
   return (
     typeof window !== "undefined" &&
-    window.location.hostname.endsWith(".grok-sandbox.com")
+    isLivePreviewHostname(window.location.hostname)
   );
 }
 
@@ -100,8 +114,9 @@ export async function signIn(
   providerId: string,
   opts: { callbackURL?: string; errorCallbackURL?: string } = {},
 ): Promise<void> {
-  const callbackURL = opts.callbackURL ?? "/";
-  const errorCallbackURL = opts.errorCallbackURL ?? "/";
+  const urls = requiredBrowserAuthURLs();
+  const callbackURL = resolveAppDestination(urls, opts.callbackURL ?? "/");
+  const errorCallbackURL = resolveAppDestination(urls, opts.errorCallbackURL ?? "/");
 
   // Open the popup SYNCHRONOUSLY on the user gesture — before any await
   // (including signOut). Awaiting first drops user-gesture privilege in some
@@ -143,10 +158,13 @@ export async function signIn(
     return;
   }
 
-  const { data, error } = await authClient.signIn.oauth2({
-    providerId,
+  const { data, error } = await authClient.signIn.social({
+    provider: providerId,
     callbackURL,
     errorCallbackURL,
+    // Keep navigation in this function so popup and full-page flows have the
+    // same explicit redirect behavior on every supported Better Auth version.
+    disableRedirect: true,
   });
   if (error) throw new Error(error.message ?? "Sign-in failed");
   if (data?.url) window.location.href = data.url;
@@ -162,8 +180,8 @@ export async function signIn(
  * ends up showing the app shell.
  */
 function openSignInPopup(providerId: string): Window | null {
-  const origin = window.location.origin;
-  const url = `${origin}/auth/popup?providerId=${encodeURIComponent(providerId)}`;
+  const urls = requiredBrowserAuthURLs();
+  const url = `${urls.appOrigin}${urls.appPrefix}/auth/popup?providerId=${encodeURIComponent(providerId)}`;
   // Unique name per attempt so a prior attempt stuck on the SPA is not reused.
   const name = `grok-signin-${Date.now()}`;
   return window.open(url, name, "popup,width=500,height=650");
@@ -185,7 +203,7 @@ function waitForPopupToken(popup: Window): Promise<string | null> {
       resolve(token);
     };
     const onMessage = (event: MessageEvent) => {
-      if (event.origin !== origin) return;
+      if (event.origin !== origin || event.source !== popup) return;
       const data = event.data as PopupMessage | undefined;
       if (!data || data.source !== "grok-auth-popup") return;
       settle(data.token ?? null);
@@ -219,6 +237,7 @@ function waitForPopupToken(popup: Window): Promise<string | null> {
  * preview the local clear is sufficient, so it always resolves.
  */
 export async function signOut(redirectTo = "/"): Promise<void> {
+  const destination = resolveAppDestination(requiredBrowserAuthURLs(), redirectTo);
   await runSignOut({
     livePreview: inLivePreview(),
     hasBearer: Boolean(getBearerToken()),
@@ -230,7 +249,7 @@ export async function signOut(redirectTo = "/"): Promise<void> {
     },
     clearToken: () => setBearerToken(null),
     redirect: () => {
-      window.location.href = redirectTo;
+      window.location.href = destination;
     },
   });
 }

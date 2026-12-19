@@ -61,6 +61,7 @@
     <string name="copy_letter_btn">نسخ الرسالة</string>
     <string name="suggestions_title">اقتراحات لك</string>
     <string name="no_browser_error">تعذر فتح الرابط. يرجى التأكد من وجود متصفح أو تطبيق مناسب.</string>
+    <string name="invalid_url_error">الرابط غير صالح. استخدم رابط HTTPS صحيحًا.</string>
     <string name="auth_title">مرحبًا بك في وظيفتي</string>
     <string name="auth_subtitle">سجّل دخولك بحساب Google لحفظ ومزامنة طلبات التوظيف ورسائل التقديم في السحابة.</string>
     <string name="sign_in_with_google">تسجيل الدخول بحساب Google</string>
@@ -127,7 +128,7 @@
     <string name="batch_next_confirm_btn">تم التقديم — التالي</string>
     <string name="open_in_app_browser_hint">يفتح داخل متصفح مدمج يحفظ جلستك ويعيدك للتطبيق فور الإغلاق</string>
     <string name="greeting_dynamic">أهلاً %1$s، جاهز نبدأ؟</string>
-    <string name="auth_feature_browser">متصفح مدمج يحفظ تسجيل دخولك في Indeed وLinkedIn</string>
+    <string name="auth_feature_browser">يفتح المواقع الرسمية دون مشاركة كلمة المرور مع التطبيق</string>
     <string name="auth_feature_ai">رسائل تقديم مخصصة وتحليل توافق ذكي عبر Gemini</string>
     <string name="auth_feature_sync">طابور تقديم متتابع ومزامنة سحابية فورية لطلباتك</string>
     <string name="apps_search_hint">ابحث بالشركة، المسمى، أو الملاحظات…</string>

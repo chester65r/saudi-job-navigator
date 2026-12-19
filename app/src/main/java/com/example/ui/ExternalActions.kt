@@ -20,6 +20,8 @@ import androidx.browser.customtabs.CustomTabsSession
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.domain.UserProfile
+import com.example.domain.WebUrlValidator
+import java.security.MessageDigest
 
 object ExternalActions {
     private var customTabsClient: CustomTabsClient? = null
@@ -63,7 +65,7 @@ object ExternalActions {
     }
 
     private fun prefetchWithSession(session: CustomTabsSession, urls: List<String>) {
-        val cleaned = urls.map { it.trim() }.filter { it.startsWith("http") }.take(5)
+        val cleaned = urls.mapNotNull { WebUrlValidator.normalizeHttps(it) }.distinct().take(5)
         if (cleaned.isEmpty()) return
         val primary = Uri.parse(cleaned.first())
         val extras = cleaned.drop(1).map { url ->
@@ -79,8 +81,11 @@ object ExternalActions {
     }
 
     fun openUrl(context: Context, url: String) {
-        val trimmed = url.trim()
-        if (trimmed.isEmpty()) return
+        val trimmed = WebUrlValidator.normalizeHttps(url)
+        if (trimmed == null) {
+            Toast.makeText(context, context.getString(R.string.invalid_url_error), Toast.LENGTH_SHORT).show()
+            return
+        }
         try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -101,8 +106,11 @@ object ExternalActions {
         coverLetterToAttach: String? = null,
         userProfile: UserProfile? = null
     ) {
-        val trimmed = url.trim()
-        if (trimmed.isEmpty()) return
+        val trimmed = WebUrlValidator.normalizeHttps(url)
+        if (trimmed == null) {
+            Toast.makeText(context, context.getString(R.string.invalid_url_error), Toast.LENGTH_SHORT).show()
+            return
+        }
         try {
             val builder = CustomTabsIntent.Builder(customTabsSession)
                 .setDefaultColorSchemeParams(
@@ -206,6 +214,10 @@ object ExternalActions {
         text: String
     ): PendingIntent {
         val copyIntent = Intent(context, CopyCoverLetterReceiver::class.java).apply {
+            // PendingIntent identity ignores extras. Include a digest in the data
+            // URI so one account cannot replace another account's open-tab action
+            // through FLAG_UPDATE_CURRENT and a reused request code.
+            data = Uri.parse("dawam://copy/${copyIntentId(label, text)}")
             putExtra(CopyCoverLetterReceiver.EXTRA_COPY_LABEL, label)
             putExtra(CopyCoverLetterReceiver.EXTRA_COPY_TEXT, text)
         }
@@ -227,5 +239,12 @@ object ExternalActions {
         drawable.setTint(0xFFFFFFFF.toInt())
         drawable.draw(canvas)
         return bitmap
+    }
+
+    internal fun copyIntentId(label: String, text: String): String {
+        val input = label.toByteArray(Charsets.UTF_8) + byteArrayOf(0) + text.toByteArray(Charsets.UTF_8)
+        return MessageDigest.getInstance("SHA-256")
+            .digest(input)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 }

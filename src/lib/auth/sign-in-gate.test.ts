@@ -1,6 +1,38 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { resolveSignInGateState } from "./sign-in-gate.ts";
+import { resolveAuthConfiguration, resolveSignInGateState } from "./sign-in-gate.ts";
+
+describe("resolveAuthConfiguration", () => {
+  it("allows the explicit local dev fallback only without a real database", () => {
+    assert.deepEqual(
+      resolveAuthConfiguration({
+        configured: false,
+        explicitlyDisabled: true,
+        devFallbackAllowed: true,
+      }),
+      { configured: true, devFallbackBlocked: false },
+    );
+    assert.deepEqual(
+      resolveAuthConfiguration({
+        configured: false,
+        explicitlyDisabled: true,
+        devFallbackAllowed: false,
+      }),
+      { configured: false, devFallbackBlocked: true },
+    );
+  });
+
+  it("does not treat missing OAuth configuration as a usable dev fallback", () => {
+    assert.deepEqual(
+      resolveAuthConfiguration({
+        configured: false,
+        explicitlyDisabled: false,
+        devFallbackAllowed: false,
+      }),
+      { configured: false, devFallbackBlocked: false },
+    );
+  });
+});
 
 describe("resolveSignInGateState", () => {
   it("is pending while the session check is in flight, user or not", () => {

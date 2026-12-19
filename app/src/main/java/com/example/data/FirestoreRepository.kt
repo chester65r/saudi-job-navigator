@@ -2,6 +2,7 @@ package com.example.data
 
 import java.security.MessageDigest
 import com.example.domain.JobNavigatorCatalog
+import com.example.domain.WebUrlValidator
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -27,15 +28,18 @@ class FirestoreRepository(
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
 
     fun observeApplications(userId: String): Flow<List<JobApplication>> {
-        if (userId.isBlank()) return emptyFlow()
-        return db.collection("users").document(userId).collection("applications")
+        val currentUserId = auth.currentUser?.uid
+        if (!canObserveUserData(currentUserId, userId)) return emptyFlow()
+        val ownerId = currentUserId ?: return emptyFlow()
+        return db.collection("users").document(ownerId).collection("applications")
+            .whereEqualTo("userId", ownerId)
             .orderBy("createdAt", Query.Direction.DESCENDING)
             .snapshots()
             .map { snapshot ->
                 snapshot.toObjects(
                     JobApplication::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
+                ).filter { application -> application.userId == ownerId }
             }
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
@@ -43,7 +47,7 @@ class FirestoreRepository(
                     .firstOrNull()
                 if (firestoreError == null && error is CancellationException) throw error
                 val exceptionToLog = firestoreError ?: (error as? Exception)
-                if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                if (exceptionToLog != null && auth.currentUser?.uid == ownerId) {
                     handleFirestoreError(exceptionToLog, OperationType.LIST)
                 }
                 throw error
@@ -51,11 +55,13 @@ class FirestoreRepository(
     }
 
     fun observeUserProfile(userId: String): Flow<UserProfileDoc?> {
-        if (userId.isBlank()) return emptyFlow()
-        return db.collection("users").document(userId)
+        val currentUserId = auth.currentUser?.uid
+        if (!canObserveUserData(currentUserId, userId)) return emptyFlow()
+        val ownerId = currentUserId ?: return emptyFlow()
+        return db.collection("users").document(ownerId)
             .snapshots()
             .map { snapshot ->
-                if (snapshot.exists()) {
+                if (snapshot.exists() && snapshot.getString("userId") == ownerId) {
                     snapshot.toObject(
                         UserProfileDoc::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -70,7 +76,7 @@ class FirestoreRepository(
                     .firstOrNull()
                 if (firestoreError == null && error is CancellationException) throw error
                 val exceptionToLog = firestoreError ?: (error as? Exception)
-                if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                if (exceptionToLog != null && auth.currentUser?.uid == ownerId) {
                     handleFirestoreError(exceptionToLog, OperationType.GET)
                 }
                 throw error
@@ -125,12 +131,20 @@ class FirestoreRepository(
             val uid = requireUserId()
             val docRef = db.collection("users").document(uid)
             val safeLang = if (recommendationLang in listOf("bilingual", "ar", "en")) recommendationLang else "bilingual"
+            val cleanLinkedIn = linkedin.trim()
+            require(cleanLinkedIn.length <= 300) { "LinkedIn URL is too long." }
+            val safeLinkedIn = if (cleanLinkedIn.isEmpty()) {
+                ""
+            } else {
+                WebUrlValidator.normalizeHttps(cleanLinkedIn, 300)
+                    ?: throw IllegalArgumentException("LinkedIn URL must be a valid HTTPS URL.")
+            }
             docRef.update(
                 mapOf(
                     "name" to name.trim().take(100),
                     "phone" to phone.trim().take(60),
                     "email" to email.trim().take(200),
-                    "linkedin" to linkedin.trim().take(300),
+                    "linkedin" to safeLinkedIn,
                     "city" to city.trim().take(100),
                     "cvSummary" to cvSummary.trim().take(3000),
                     "dailyGoalTarget" to dailyGoalTarget.coerceIn(1, 25),
@@ -207,12 +221,24 @@ class FirestoreRepository(
     ): Result<Unit> {
         return try {
             val uid = requireUserId()
-            val cleanUrl = url.trim().take(1000)
             val collectionRef = db.collection("users").document(uid).collection("applications")
+            val requestedUrl = url.trim()
+            require(requestedUrl.length <= 1000) { "Job URL is too long." }
+            val cleanUrl = if (requestedUrl.isEmpty()) {
+                ""
+            } else {
+                WebUrlValidator.normalizeHttps(requestedUrl, 1000)
+                    ?: throw IllegalArgumentException("Job URL must be a valid HTTPS URL.")
+            }
 
             if (cleanUrl.isNotEmpty()) {
                 // Legacy records used random document IDs; check them before the stable-ID transaction.
-                val legacyMatch = collectionRef.whereEqualTo("url", cleanUrl).limit(1).get().await()
+                val legacyMatch = collectionRef
+                    .whereEqualTo("userId", uid)
+                    .whereEqualTo("url", cleanUrl)
+                    .limit(1)
+                    .get()
+                    .await()
                 if (!legacyMatch.isEmpty) return Result.success(Unit)
             }
 
@@ -284,11 +310,23 @@ class FirestoreRepository(
         return try {
             val uid = requireUserId()
             val collectionRef = db.collection("users").document(uid).collection("applications")
-            val cleanUrl = url.trim().take(1000)
+            val requestedUrl = url.trim()
+            require(requestedUrl.length <= 1000) { "Job URL is too long." }
+            val cleanUrl = if (requestedUrl.isEmpty()) {
+                ""
+            } else {
+                WebUrlValidator.normalizeHttps(requestedUrl, 1000)
+                    ?: throw IllegalArgumentException("Job URL must be a valid HTTPS URL.")
+            }
 
             if (cleanUrl.isNotEmpty()) {
                 // Detect records created before deterministic URL IDs were introduced.
-                val legacyMatch = collectionRef.whereEqualTo("url", cleanUrl).limit(1).get().await()
+                val legacyMatch = collectionRef
+                    .whereEqualTo("userId", uid)
+                    .whereEqualTo("url", cleanUrl)
+                    .limit(1)
+                    .get()
+                    .await()
                 if (!legacyMatch.isEmpty) {
                     return Result.failure(
                         IllegalStateException("This job listing is already in your application tracker.")
@@ -429,5 +467,12 @@ class FirestoreRepository(
             handleFirestoreError(e, OperationType.DELETE)
             Result.failure(e)
         }
+    }
+
+    companion object {
+        internal fun canObserveUserData(currentUserId: String?, requestedUserId: String): Boolean =
+            !currentUserId.isNullOrBlank() &&
+                requestedUserId.isNotBlank() &&
+                currentUserId == requestedUserId
     }
 }

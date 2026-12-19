@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import {
   APP_ENV_REL_PATH,
+  applyRuntimePlatformEnv,
   mergeAppEnv,
   parseAppEnv,
   projectRoot,
@@ -57,6 +58,15 @@ test("an explicit process-env override wins over the file", () => {
   );
   assert.equal(merged.VITE_AUTH_ENABLED, "true");
   assert.equal(merged.PATH, "/usr/bin");
+});
+
+test("sandbox proxy trust is explicit and an override always wins", () => {
+  assert.equal(applyRuntimePlatformEnv({ E2B_SANDBOX: "1" }).AUTH_TRUST_PROXY_HEADERS, "true");
+  assert.equal(
+    applyRuntimePlatformEnv({ E2B_SANDBOX: "1", AUTH_TRUST_PROXY_HEADERS: "false" }).AUTH_TRUST_PROXY_HEADERS,
+    "false",
+  );
+  assert.equal(applyRuntimePlatformEnv({}).AUTH_TRUST_PROXY_HEADERS, undefined);
 });
 
 const skipMissingAppEnv = existsSync(join(projectRoot(), APP_ENV_REL_PATH))

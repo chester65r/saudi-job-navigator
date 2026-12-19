@@ -84,6 +84,7 @@ test("Authenticated owner can create, update, and delete own profile, and list i
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       city: "Riyadh",
+      linkedin: "https://www.linkedin.com/in/alice",
       cvSummary: "7 years in B2B SaaS and Telecom sales across Saudi Arabia.",
       dailyGoalTarget: 6,
       recommendationLang: "bilingual",
@@ -114,13 +115,62 @@ test("Authenticated owner can create, update, and delete own profile, and list i
   );
 });
 
+test("Rules reject malformed list entries and unsafe URLs, not only the first item", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = new Date(Date.now() - 1000);
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      name: "Test User",
+      phone: "",
+      email: "test@example.invalid",
+      linkedin: "",
+      city: "Jeddah",
+      customRoles: ["Valid role", 42],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  const apps = aliceDb.collection("users").doc(ALICE_UID).collection("applications");
+  for (const url of [
+    "javascript:alert(1)",
+    "https://user@example.com/job",
+    "http://example.com/job",
+    "HTTPS://example.com/job",
+    "https://.example.com/job",
+    "https://example..com/job",
+    "https://-example.com/job",
+    "https://example.com:444/job",
+    "https://127.0.0.1/job",
+    "https://localhost/job",
+  ]) {
+    await assertFails(apps.doc("unsafe_url").set({
+      userId: ALICE_UID,
+      role: "Engineer",
+      source: "Manual",
+      company: "",
+      url,
+      email: "",
+      phone: "",
+      status: "opened",
+      notes: "",
+      createdAt: ts,
+      updatedAt: ts,
+    }));
+  }
+});
+
 test("Authenticated owner can create, list, update status/contact, and delete own applications", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const created = new Date(Date.now() - 10000);
   const appsCol = aliceDb.collection("users").doc(ALICE_UID).collection("applications");
 
-  // Empty subcollection list succeeds
-  await assertSucceeds(appsCol.orderBy("createdAt", "desc").get());
+  // The app always supplies the owner-field constraint required by list rules.
+  await assertSucceeds(
+    appsCol.where("userId", "==", ALICE_UID).orderBy("createdAt", "desc").get()
+  );
+  await assertFails(appsCol.orderBy("createdAt", "desc").get());
 
   // Create matching Kotlin payload (no @DocumentId `id` field)
   await assertSucceeds(
@@ -129,7 +179,7 @@ test("Authenticated owner can create, list, update status/contact, and delete ow
       role: "Sales Specialist",
       source: "LinkedIn",
       company: "",
-      url: "https://www.linkedin.com/jobs/search/?keywords=Sales%20Specialist",
+      url: "https://www.linkedin.com:443/jobs/search/?keywords=Sales%20Specialist",
       email: "",
       phone: "",
       status: "opened",
@@ -200,6 +250,62 @@ test("Authenticated owner can create, list, update status/contact, and delete ow
   );
 
   await assertSucceeds(appsCol.doc("app_1").delete());
+});
+
+test("Owner existence checks can read nonexistent documents before transactional creates", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("applications").doc("new_app").get()
+  );
+});
+
+test("Single-document reads reject mismatched ownership fields", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    const ts = new Date(Date.now() - 10000);
+    await adminDb.collection("users").doc(ALICE_UID).set({
+      userId: BOB_UID,
+      name: "Mismatched",
+      phone: "",
+      email: "mismatch@example.invalid",
+      linkedin: "",
+      city: "Jeddah",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await adminDb.collection("users").doc(ALICE_UID).collection("applications").doc("mismatch").set({
+      userId: BOB_UID,
+      role: "Engineer",
+      source: "Manual",
+      company: "",
+      url: "",
+      email: "",
+      phone: "",
+      status: "opened",
+      notes: "",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("applications").doc("mismatch").get()
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("applications").doc("mismatch").delete()
+  );
+  // A constrained query cannot return the Bob-owned field value, so it is safe.
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("applications")
+      .where("userId", "==", ALICE_UID).get()
+  );
+  // An unconstrained list could expose that mismatched legacy document.
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("applications").get()
+  );
 });
 
 test("Cross-user isolation prevents Bob from reading or modifying Alice's data", async () => {

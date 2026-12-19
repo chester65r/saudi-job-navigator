@@ -151,6 +151,48 @@ describe("callTool failure memo", () => {
   });
 });
 
+describe("callTool response safety", () => {
+  const options = {
+    connectorType: ConnectorType.GoogleDrive,
+    token: fakeJwt({ sub: "response-safety-user" }),
+  };
+
+  it("accepts only an explicit successful JSON result", async () => {
+    await withStubbedGate(200, { ok: true, data: { id: "doc-1" } }, async () => {
+      const result = await callTool("google_drive_search", { q: "explicit-success" }, options);
+      assert.deepEqual(result, { ok: true, data: { id: "doc-1" } });
+    });
+    await withStubbedGate(200, { data: { id: "missing-ok" } }, async () => {
+      const result = await callTool("google_drive_search", { q: "missing-ok" }, options);
+      assert.equal(result.ok, false);
+      assert.match(result.errorMessage ?? "", /Invalid connector response/);
+    });
+  });
+
+  it("does not treat redirects as successful tool calls", async () => {
+    await withStubbedGate(302, { ok: true, data: null }, async () => {
+      const result = await callTool("google_drive_search", { q: "redirect" }, options);
+      assert.equal(result.ok, false);
+      assert.match(result.errorMessage ?? "", /Unexpected connector HTTP status 302/);
+    });
+  });
+
+  it("rejects oversized gate responses", async () => {
+    process.env.GROK_CONNECTORS_URL = "https://connectors.invalid.example";
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response("x".repeat(1_000_001), { status: 200 })) as typeof fetch;
+    try {
+      const result = await callTool("google_drive_search", { q: "oversized" }, options);
+      assert.equal(result.ok, false);
+      assert.match(result.errorMessage ?? "", /response too large/);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.GROK_CONNECTORS_URL;
+    }
+  });
+});
+
 describe("callTool in the workspace preview vs deployed", () => {
   const options = { connectorType: ConnectorType.GoogleDrive };
   const savedEnvToken = process.env.GROK_CONNECTOR_ACCESS_TOKEN;

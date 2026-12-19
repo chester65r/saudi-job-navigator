@@ -1,6 +1,7 @@
 name: Android CI
 
 on:
+  # Run the actual SDK/emulator checks on repair branches as well as main.
   push:
   pull_request:
     types:
@@ -40,7 +41,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: "24.12.0"
           cache: npm
 
       - name: Install Firestore rules test dependencies

@@ -16,6 +16,8 @@ import {
   type LetterLang,
 } from "@/lib/catalog";
 import { prepareApplication, prepareQueue, type AssistPack, type QueuePack } from "@/lib/assist";
+import { UserButton } from "@/lib/auth/gates";
+import { useCurrentUser } from "@/lib/auth/use-current-user";
 import { holdFollowUp, saveGmailDraft } from "@/lib/connectors";
 import {
   evaluateJobWithChimera,
@@ -32,8 +34,11 @@ import {
   syncCareerApplicationFn,
 } from "@/lib/career-server";
 import { fetchLiveJobs, readListing, type LiveJob } from "@/lib/live-jobs";
+import { isAllowedJobBoardUrl, safeExternalUrl } from "@/lib/url-utils";
 import {
   emptySteps,
+  getCurrentWorkspaceUserId,
+  isCurrentWorkspace,
   useJobStore,
   type ApplySteps,
   type JobApplication,
@@ -54,7 +59,11 @@ const field =
   "plain-input w-full border-b border-border bg-transparent px-0 py-3 text-base text-fg outline-none focus:border-fg";
 
 export function DawamApp() {
+  const user = useCurrentUser();
+  const userId = user?.id ?? null;
   const hydrate = useJobStore((state) => state.hydrate);
+  const activeUserId = useJobStore((state) => state.activeUserId);
+  const hydrated = useJobStore((state) => state.hydrated);
   const mergeRemoteApplications = useJobStore((state) => state.mergeRemoteApplications);
   const theme = useJobStore((state) => state.theme);
   const setTheme = useJobStore((state) => state.setTheme);
@@ -67,19 +76,45 @@ export function DawamApp() {
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
-    hydrate();
-    void loadCareerApplicationsFn()
-      .then((rows) => {
-        if (Array.isArray(rows) && rows.length > 0) {
-          mergeRemoteApplications(rows);
-        }
-      })
-      .catch(() => {});
-  }, [hydrate, mergeRemoteApplications]);
+    if (!userId || (activeUserId === userId && hydrated)) return;
+    setTab("jobs");
+    setActiveId(null);
+    setFrame(null);
+    setPrepared({});
+    setQueue([]);
+    setNotice("");
+    hydrate(userId);
+  }, [userId, activeUserId, hydrated, hydrate]);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
+    if (!userId || activeUserId !== userId || !hydrated) return;
+    let cancelled = false;
+    void loadCareerApplicationsFn()
+      .then((rows) => {
+        if (
+          !cancelled &&
+          isCurrentWorkspace(userId) &&
+          Array.isArray(rows) &&
+          rows.length > 0
+        ) {
+          mergeRemoteApplications(rows, userId);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && isCurrentWorkspace(userId)) {
+          setNotice("Cloud sync is unavailable; changes remain on this device");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, activeUserId, hydrated, mergeRemoteApplications]);
+
+  useEffect(() => {
+    if (userId && activeUserId === userId) {
+      document.documentElement.dataset.theme = theme;
+    }
+  }, [theme, userId, activeUserId]);
 
   useEffect(() => {
     if (!notice) return;
@@ -99,21 +134,32 @@ export function DawamApp() {
       : undefined;
   const openCount = applications.filter((app) => app.status !== "rejected").length;
 
+  if (!userId || activeUserId !== userId || !hydrated) {
+    return (
+      <main className="grid min-h-dvh place-items-center px-6 text-sm text-muted" role="status">
+        Loading your private workspace…
+      </main>
+    );
+  }
+
   return (
     <div className="min-h-dvh bg-bg text-fg">
       <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col">
-        <header className="flex items-center justify-between px-5 pt-6">
+        <header className="flex items-center justify-between gap-3 px-5 pt-6">
           <p className="text-lg font-medium tracking-tight">Dawam</p>
-          <select
-            suppressHydrationWarning
-            className="menu !w-32"
-            aria-label="Mode"
-            value={theme}
-            onChange={(event) => setTheme(event.target.value === "light" ? "light" : "dark")}
-          >
-            <option value="dark">Night</option>
-            <option value="light">Day</option>
-          </select>
+          <div className="flex min-w-0 items-center gap-3">
+            <UserButton />
+            <select
+              suppressHydrationWarning
+              className="menu !w-32"
+              aria-label="Mode"
+              value={theme}
+              onChange={(event) => setTheme(event.target.value === "light" ? "light" : "dark")}
+            >
+              <option value="dark">Night</option>
+              <option value="light">Day</option>
+            </select>
+          </div>
         </header>
 
         <main className="flex-1 px-5 pt-8 pb-28">
@@ -133,7 +179,14 @@ export function DawamApp() {
                 <JobsScreen
                   onOpen={setActiveId}
                   onNotice={setNotice}
-                  onBrowse={setFrame}
+                  onBrowse={(url) => {
+                    if (isAllowedJobBoardUrl(url)) setFrame(safeExternalUrl(url));
+                    else {
+                      const external = safeExternalUrl(url);
+                      if (external) window.open(external, "_blank", "noopener,noreferrer");
+                      else setNotice("Only valid HTTPS job-board links can be opened");
+                    }
+                  }}
                   onPrepared={(packs: QueuePack[]) => {
                     const letters: Record<string, string> = {};
                     for (const pack of packs) letters[pack.url] = pack.letter;
@@ -238,8 +291,6 @@ function JobsScreen({
   const liveJobs = useJobStore((state) => state.liveJobs);
   const liveJobsAt = useJobStore((state) => state.liveJobsAt);
   const setLiveJobs = useJobStore((state) => state.setLiveJobs);
-  const portalAccounts = useJobStore((state) => state.portals);
-  const savePortal = useJobStore((state) => state.savePortal);
   const profile = useJobStore((state) => state.profile);
   const learned = useJobStore((state) => state.learned);
   const rememberAnswer = useJobStore((state) => state.rememberAnswer);
@@ -260,16 +311,25 @@ function JobsScreen({
 
   async function refresh() {
     if (loading) return;
+    const workspaceId = getCurrentWorkspaceUserId();
     setLoading(true);
     setLiveNote("");
-    const result = await fetchLiveJobs({ data: { role: role || "Sales", city: cityName(cityId) } });
-    setLoading(false);
-    if (!result.ok) {
-      onNotice(result.error);
-      return;
+    try {
+      const result = await fetchLiveJobs({ data: { role: role || "Sales", city: cityName(cityId) } });
+      if (!isCurrentWorkspace(workspaceId)) return;
+      if (!result.ok) {
+        onNotice(result.error);
+        return;
+      }
+      setLiveJobs(result.jobs);
+      setLiveNote(result.jobs.length ? `${result.jobs.length} verified` : "No verified ads. Open a board below.");
+    } catch {
+      if (isCurrentWorkspace(workspaceId)) {
+        onNotice("Could not update live ads; check your connection and sign-in");
+      }
+    } finally {
+      if (isCurrentWorkspace(workspaceId)) setLoading(false);
     }
-    setLiveJobs(result.jobs);
-    setLiveNote(result.jobs.length ? `${result.jobs.length} verified` : "No verified ads. Open a board below.");
   }
 
   function begin(packs: QueuePack[]) {
@@ -302,27 +362,36 @@ function JobsScreen({
       onNotice("Update ads first");
       return;
     }
+    const workspaceId = getCurrentWorkspaceUserId();
     setStarting(true);
-    const result = await prepareQueue({
-      data: {
-        name: profile.name,
-        summary: profile.cvSummary,
-        known: learned,
-        jobs: liveJobs.slice(0, 5).map((job) => ({ title: job.title, company: job.company, url: job.url })),
-      },
-    });
-    setStarting(false);
-    if (!result.ok) {
-      onNotice(result.error);
-      return;
+    try {
+      const result = await prepareQueue({
+        data: {
+          name: profile.name,
+          summary: profile.cvSummary,
+          known: learned,
+          jobs: liveJobs.slice(0, 5).map((job) => ({ title: job.title, company: job.company, url: job.url })),
+        },
+      });
+      if (!isCurrentWorkspace(workspaceId)) return;
+      if (!result.ok) {
+        onNotice(result.error);
+        return;
+      }
+      if (result.ask.length) {
+        setHeld(result.packs);
+        setAsks(result.ask);
+        onNotice("One new question. Answer it and it continues.");
+        return;
+      }
+      begin(result.packs);
+    } catch {
+      if (isCurrentWorkspace(workspaceId)) {
+        onNotice("Could not prepare applications; check your connection and sign-in");
+      }
+    } finally {
+      if (isCurrentWorkspace(workspaceId)) setStarting(false);
     }
-    if (result.ask.length) {
-      setHeld(result.packs);
-      setAsks(result.ask);
-      onNotice("One new question. Answer it and it continues.");
-      return;
-    }
-    begin(result.packs);
   }
 
   return (
@@ -365,43 +434,27 @@ function JobsScreen({
         </button>
       </section>
       <section className="mt-8 border border-border p-4">
-        <h2 className="text-2xl font-medium">Sign in once</h2>
+        <h2 className="text-2xl font-medium">Official job boards</h2>
         <p className="mt-2 text-sm leading-6 text-muted">
-          First tap opens the official login. After you confirm, the latest Saudi ads are fetched into this app. The password stays in your browser, so the next open does not ask again.
+          Sign in only on the official site. Dawam cannot see or reuse that password; Update ads searches public listings separately and does not verify a portal connection.
         </p>
         <div className="mt-4 flex flex-col gap-3">
-          {portals.map((portal) => {
-            const linked = portalAccounts[portal.id].linked;
-            return (
-              <div key={portal.id} className="flex items-center justify-between gap-3 bg-bg px-3 py-3">
-                <span>
-                  <span className="block font-medium">{portal.name}</span>
-                  <span className="kicker text-muted">{linked ? "Linked" : "Not linked"}</span>
-                </span>
-                {linked ? (
-                  <button type="button" className="kicker min-h-11 px-2 text-fg" disabled={loading} onClick={refresh}>
-                    Sync
-                  </button>
-                ) : (
-                  <span className="flex items-center gap-3">
-                    <button type="button" className="kicker text-gold" onClick={() => onBrowse(portal.login)}>
-                      Sign in
-                    </button>
-                    <button
-                      type="button"
-                      className="kicker min-h-11 border border-fg px-3"
-                      onClick={() => {
-                        savePortal(portal.id, { ...portalAccounts[portal.id], linked: true });
-                        void refresh();
-                      }}
-                    >
-                      Fetch
-                    </button>
-                  </span>
-                )}
-              </div>
-            );
-          })}
+          {portals.map((portal) => (
+            <div key={portal.id} className="flex items-center justify-between gap-3 bg-bg px-3 py-3">
+              <span>
+                <span className="block font-medium">{portal.name}</span>
+                <span className="kicker text-muted">Official site</span>
+              </span>
+              <span className="flex items-center gap-3">
+                <button type="button" className="kicker text-gold" onClick={() => onBrowse(portal.login)}>
+                  Sign in
+                </button>
+                <button type="button" className="kicker min-h-11 border border-fg px-3" onClick={() => onBrowse(portal.home)}>
+                  Browse
+                </button>
+              </span>
+            </div>
+          ))}
         </div>
       </section>
       <p className="mt-3 text-sm leading-6 text-muted">
@@ -514,7 +567,7 @@ function openTracked(
     onOpen(existing.id);
     return;
   }
-  state.addApplication({
+  const result = state.addApplication({
     role: draft.role,
     source: draft.source,
     company: draft.company,
@@ -526,7 +579,8 @@ function openTracked(
     posted: draft.posted,
     steps: { ...emptySteps(), read: true },
   });
-  const created = useJobStore.getState().applications[0];
+  if (result === "invalid") return;
+  const created = useJobStore.getState().applications.find((app) => app.url === safeExternalUrl(draft.url));
   if (created) onOpen(created.id);
 }
 
@@ -558,10 +612,12 @@ function PipelineScreen({ onOpen }: { onOpen: (id: string) => void }) {
   const [filter, setFilter] = useState<AppStatus | "all">("all");
   const [analyzing, setAnalyzing] = useState(false);
   const [analysis, setAnalysis] = useState<PipelineAnalysis | null>(null);
+  const [pipelineNotice, setPipelineNotice] = useState("");
   const visible = applications.filter((app) => filter === "all" || app.status === filter);
 
   async function runPipelineAnalysis() {
     if (analyzing) return;
+    const workspaceId = getCurrentWorkspaceUserId();
     setAnalyzing(true);
     try {
       const result = await analyzePipelineServerFn({
@@ -578,9 +634,15 @@ function PipelineScreen({ onOpen }: { onOpen: (id: string) => void }) {
           })),
         },
       });
+      if (!isCurrentWorkspace(workspaceId)) return;
       setAnalysis(result);
+    } catch {
+      if (isCurrentWorkspace(workspaceId)) {
+        setAnalysis(null);
+        setPipelineNotice("Could not analyze this pipeline; check your connection and sign-in");
+      }
     } finally {
-      setAnalyzing(false);
+      if (isCurrentWorkspace(workspaceId)) setAnalyzing(false);
     }
   }
 
@@ -598,6 +660,7 @@ function PipelineScreen({ onOpen }: { onOpen: (id: string) => void }) {
         </button>
       </div>
       <p className="mt-2 text-sm text-muted">Applications you opened. Sending still happens on the official post.</p>
+      {pipelineNotice && <p role="alert" className="mt-2 text-sm text-gold">{pipelineNotice}</p>}
       {analysis && (
         <div className="mt-4 border border-gold bg-surface p-4 text-sm">
           <div className="flex items-baseline justify-between gap-2">
@@ -681,6 +744,7 @@ function Desk({
   const [assist, setAssist] = useState<AssistPack | null>(null);
   const [pending, setPending] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [connectorBusy, setConnectorBusy] = useState(false);
   const [checkingEligibility, setCheckingEligibility] = useState(false);
   const [eligibility, setEligibility] = useState<ChimeraEvaluationResult | null>(null);
   const [analyzingFit, setAnalyzingFit] = useState(false);
@@ -707,23 +771,30 @@ function Desk({
 
   useEffect(() => {
     let cancelled = false;
+    const workspaceId = getCurrentWorkspaceUserId();
+    if (!workspaceId) return;
     setPage("");
     setPageNote("Reading the listing");
     void readListing({ data: { url: app.url } }).then((result) => {
-      if (cancelled) return;
+      if (cancelled || !isCurrentWorkspace(workspaceId)) return;
       if (result.ok) {
         setPage(result.text);
         setPageNote("");
       } else {
         setPageNote(result.error);
       }
+    }).catch(() => {
+      if (!cancelled && isCurrentWorkspace(workspaceId)) {
+        setPageNote("Could not read the listing; open the official page instead");
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [app.url]);
+  }, [app.id, app.url]);
 
   function toggle(key: keyof ApplySteps) {
+    const workspaceId = getCurrentWorkspaceUserId();
     const steps = { ...app.steps, [key]: !app.steps[key] };
     const patch: Partial<JobApplication> = { steps };
     if (key === "sent" && steps.sent) patch.status = "applied";
@@ -741,56 +812,102 @@ function Desk({
         status: patch.status ?? app.status,
         steps,
       },
-    }).catch(() => {});
+    }).catch(() => {
+      if (isCurrentWorkspace(workspaceId)) {
+        onNotice("Cloud sync failed; this change is only saved on this device");
+      }
+    });
   }
 
   async function copy() {
+    const workspaceId = getCurrentWorkspaceUserId();
     try {
       await navigator.clipboard.writeText(letter);
+      if (!isCurrentWorkspace(workspaceId)) return;
       onNotice("Letter copied");
       if (!app.steps.letter) toggle("letter");
     } catch {
-      onNotice("Could not copy");
+      if (isCurrentWorkspace(workspaceId)) onNotice("Could not copy");
     }
   }
 
   async function draftInGmail() {
-    const result = await saveGmailDraft({ data: { to, subject, body: letter } });
-    onNotice(result.ok ? "Draft saved in Gmail" : result.error);
+    if (connectorBusy) return;
+    const workspaceId = getCurrentWorkspaceUserId();
+    setConnectorBusy(true);
+    try {
+      const result = await saveGmailDraft({ data: { to, subject, body: letter } });
+      if (isCurrentWorkspace(workspaceId)) {
+        onNotice(result.ok ? "Draft saved in Gmail" : result.error);
+      }
+    } catch {
+      if (isCurrentWorkspace(workspaceId)) {
+        onNotice("Could not save the Gmail draft; check your connection and sign-in");
+      }
+    } finally {
+      if (isCurrentWorkspace(workspaceId)) setConnectorBusy(false);
+    }
   }
 
   async function holdOnCalendar() {
-    const day = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Riyadh",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(Date.now() + 7 * 24 * 60 * 60 * 1000);
-    const result = await holdFollowUp({
-      data: {
-        summary: `Follow up: ${app.role}`,
-        description: letter.slice(0, 1800),
-        start: `${day}T10:00:00+03:00`,
-        end: `${day}T10:30:00+03:00`,
-      },
-    });
-    onNotice(result.ok ? "Follow-up held on your calendar" : result.error);
+    if (connectorBusy) return;
+    const workspaceId = getCurrentWorkspaceUserId();
+    setConnectorBusy(true);
+    try {
+      const day = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Riyadh",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      const result = await holdFollowUp({
+        data: {
+          summary: `Follow up: ${app.role}`,
+          description: letter.slice(0, 1800),
+          start: `${day}T10:00:00+03:00`,
+          end: `${day}T10:30:00+03:00`,
+        },
+      });
+      if (isCurrentWorkspace(workspaceId)) {
+        onNotice(result.ok ? "Follow-up held on your calendar" : result.error);
+      }
+    } catch {
+      if (isCurrentWorkspace(workspaceId)) {
+        onNotice("Could not add the calendar hold; check your connection and sign-in");
+      }
+    } finally {
+      if (isCurrentWorkspace(workspaceId)) setConnectorBusy(false);
+    }
   }
 
   function runAction() {
+    if (connectorBusy) return;
     if (action === "copy") void copy();
     else if (action === "gmail-draft") void draftInGmail();
     else if (action === "calendar") void holdOnCalendar();
     else if (action === "gmail") window.open(gmailLink(to, subject, letter), "_blank", "noopener");
     else if (action === "mail") window.location.href = mailtoLink(to, subject, letter);
     else if (action === "whatsapp" && wa) window.open(wa, "_blank", "noopener");
-    else if (action === "listing") window.open(app.url, "_blank", "noopener");
+    else if (action === "listing") {
+      const url = safeExternalUrl(app.url);
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
+      else onNotice("This application has no valid HTTPS listing URL");
+    }
     else if (action === "recruiter") {
       window.open(linkedInPeopleLink(`${app.company || app.role} recruiter Saudi Arabia`), "_blank", "noopener");
     } else onNotice("Add a phone number for WhatsApp");
   }
 
-  async function sendFilled() {
+  function reviewAndCopy() {
+    const workspaceId = getCurrentWorkspaceUserId();
+    const url = safeExternalUrl(app.url);
+    if (!url) {
+      onNotice("This application has no valid HTTPS listing URL");
+      return;
+    }
+    // Open synchronously in the click gesture; awaiting clipboard first can make
+    // browsers block the listing. This never submits an application for the user.
+    const listing = window.open(url, "_blank", "noopener,noreferrer");
     const answers = [...learned, ...(assist?.answers ?? [])]
       .filter((item, index, list) => list.findIndex((other) => other.question === item.question) === index)
       .map((item) => `${item.question}\n${item.answer}`)
@@ -799,73 +916,106 @@ function Desk({
       .filter(Boolean)
       .join("\n")
       .trim();
-    try {
-      await navigator.clipboard.writeText(packet);
-      onNotice("Filled. Paste if the form asks, then press Send.");
-    } catch {
-      onNotice("Opened. Copy was blocked, so use the letter below.");
-    }
+    void navigator.clipboard.writeText(packet).then(
+      () => {
+        if (isCurrentWorkspace(workspaceId)) {
+          onNotice("Copied. Review the form and press Send yourself.");
+        }
+      },
+      () => {
+        if (isCurrentWorkspace(workspaceId)) {
+          onNotice("Copy was blocked; use the letter below and review the listing.");
+        }
+      },
+    );
+    if (!listing) onNotice("Allow pop-ups to open the listing; your copied text is below.");
     if (!app.steps.letter) toggle("letter");
-    window.open(app.url, "_blank", "noopener");
   }
 
   async function allowAssist() {
     if (busy) return;
+    const workspaceId = getCurrentWorkspaceUserId();
     setBusy(true);
-    const result = await prepareApplication({
-      data: {
-        role: app.role,
-        company: app.company,
-        name: profile.name,
-        summary: profile.cvSummary,
-        known: learned,
-      },
-    });
-    setBusy(false);
-    if (!result.ok) {
-      onNotice(result.error);
-      return;
+    try {
+      const result = await prepareApplication({
+        data: {
+          role: app.role,
+          company: app.company,
+          name: profile.name,
+          summary: profile.cvSummary,
+          known: learned,
+        },
+      });
+      if (!isCurrentWorkspace(workspaceId)) return;
+      if (!result.ok) {
+        onNotice(result.error);
+        return;
+      }
+      setAssist(result.pack);
+      if (!app.steps.letter && result.pack.letter) toggle("letter");
+      onNotice(result.pack.ask.length ? "Answer the new questions once" : "Draft ready. Review it and press Send yourself.");
+    } catch {
+      if (isCurrentWorkspace(workspaceId)) {
+        onNotice("Could not prepare the draft; check your connection and sign-in");
+      }
+    } finally {
+      if (isCurrentWorkspace(workspaceId)) setBusy(false);
     }
-    setAssist(result.pack);
-    if (!app.steps.letter && result.pack.letter) toggle("letter");
-    onNotice(result.pack.ask.length ? "Answer the new questions once" : "Filled. You only press Send.");
   }
 
   async function checkEligibility() {
     if (checkingEligibility) return;
+    const workspaceId = getCurrentWorkspaceUserId();
     setCheckingEligibility(true);
-    const result = await evaluateJobWithChimera({
-      data: {
-        company_name: app.company || "Unspecified",
-        role_title: app.role,
-        location: profile.city ? `${cityName(profile.city)}, Saudi Arabia` : "Saudi Arabia",
-        job_description: page || undefined,
-        job_url: app.url || undefined,
-      },
-    });
-    setCheckingEligibility(false);
-    if (!result.ok) {
-      onNotice(result.error);
-      return;
+    try {
+      const result = await evaluateJobWithChimera({
+        data: {
+          company_name: app.company || "Unspecified",
+          role_title: app.role,
+          location: profile.city ? `${cityName(profile.city)}, Saudi Arabia` : "Saudi Arabia",
+          job_description: page || undefined,
+          job_url: app.url || undefined,
+        },
+      });
+      if (!isCurrentWorkspace(workspaceId)) return;
+      if (!result.ok) {
+        onNotice(result.error);
+        return;
+      }
+      setEligibility(result.data);
+      onNotice(`Eligibility: ${result.data.decision}`);
+      void saveCareerEvaluationFn({
+        data: {
+          application_id: app.id,
+          company: app.company || "Unspecified",
+          role: app.role,
+          location: profile.city ? `${cityName(profile.city)}, Saudi Arabia` : "Saudi Arabia",
+          decision: result.data.decision,
+          reasons: result.data.reasons,
+          expected_salary_sar: result.data.expected_salary_sar,
+          request_id: result.data.request_id,
+        },
+      }).then(() => {
+        if (isCurrentWorkspace(workspaceId)) {
+          onNotice(`Eligibility: ${result.data.decision}; evaluation saved to your account`);
+        }
+      }).catch(() => {
+        if (isCurrentWorkspace(workspaceId)) {
+          onNotice(`Eligibility: ${result.data.decision}; cloud save failed`);
+        }
+      });
+    } catch {
+      if (isCurrentWorkspace(workspaceId)) {
+        onNotice("Could not check eligibility; check your connection and sign-in");
+      }
+    } finally {
+      if (isCurrentWorkspace(workspaceId)) setCheckingEligibility(false);
     }
-    setEligibility(result.data);
-    onNotice(`Eligibility: ${result.data.decision}`);
-    void saveCareerEvaluationFn({
-      data: {
-        application_id: app.id,
-        company: app.company || "Unspecified",
-        role: app.role,
-        location: profile.city ? `${cityName(profile.city)}, Saudi Arabia` : "Saudi Arabia",
-        decision: result.data.decision,
-        reasons: result.data.reasons,
-        expected_salary_sar: result.data.expected_salary_sar,
-        request_id: result.data.request_id,
-      },
-    }).catch(() => {});
   }
 
   async function runFitAnalysis() {
     if (analyzingFit) return;
+    const workspaceId = getCurrentWorkspaceUserId();
     setAnalyzingFit(true);
     try {
       const result = await analyzeJobServerFn({
@@ -878,10 +1028,16 @@ function Desk({
           knownAnswers: learned,
         },
       });
+      if (!isCurrentWorkspace(workspaceId)) return;
       setFitAnalysis(result);
       onNotice(`Fit: ${result.fitScore}/100`);
+    } catch {
+      if (isCurrentWorkspace(workspaceId)) {
+        setFitAnalysis(null);
+        onNotice("Could not analyze this job; check your connection and sign-in");
+      }
     } finally {
-      setAnalyzingFit(false);
+      if (isCurrentWorkspace(workspaceId)) setAnalyzingFit(false);
     }
   }
 
@@ -999,9 +1155,12 @@ function Desk({
             />
           </label>
         ))}
-        <button type="button" className="kicker mt-4 min-h-12 w-full bg-fg text-bg" onClick={() => void sendFilled()}>
-          Copy filled and send
+        <button type="button" className="kicker mt-4 min-h-12 w-full bg-fg text-bg" onClick={reviewAndCopy}>
+          Copy &amp; review listing
         </button>
+        <p className="mt-2 text-xs leading-5 text-muted">
+          Dawam never submits for you. Review every answer, then press Send on the official site yourself.
+        </p>
         <div className="mt-3">
           <Menu label="Also" value={action} onChange={setAction}>
             <option value="gmail-draft">Save Gmail draft</option>
@@ -1010,8 +1169,8 @@ function Desk({
             <option value="recruiter">Find a recruiter</option>
           </Menu>
         </div>
-        <button type="button" className="kicker mt-3 min-h-12 w-full border border-fg" onClick={runAction}>
-          Run
+        <button type="button" className="kicker mt-3 min-h-12 w-full border border-fg" onClick={runAction} disabled={connectorBusy}>
+          {connectorBusy ? "Working…" : "Run"}
         </button>
         {onNext && (
           <button type="button" className="kicker mt-3 min-h-12 w-full border border-fg" onClick={onNext}>
@@ -1032,8 +1191,14 @@ function Frame({ url, onBack }: { url: string; onBack: () => void }) {
         </button>
         <p className="min-w-0 flex-1 truncate text-sm text-muted">{url}</p>
       </div>
-      <iframe title="Board" src={url} className="min-h-0 w-full flex-1 bg-white" />
-      <a className="kicker border-t border-border px-4 py-4 text-center text-fg" href={url} target="_blank" rel="noreferrer">
+      <iframe
+        title="Board"
+        src={safeExternalUrl(url)}
+        sandbox="allow-forms allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+        referrerPolicy="no-referrer"
+        className="min-h-0 w-full flex-1 bg-white"
+      />
+      <a className="kicker border-t border-border px-4 py-4 text-center text-fg" href={safeExternalUrl(url)} target="_blank" rel="noreferrer noopener">
         If this page is blank, open it
       </a>
     </div>
@@ -1160,7 +1325,7 @@ function PortalBlock({
         <button type="submit" className="kicker min-h-11 text-fg">
           Remember
         </button>
-        <a className="kicker text-muted" href={draft.profileUrl || home} target="_blank" rel="noreferrer">
+        <a className="kicker text-muted" href={safeExternalUrl(draft.profileUrl, home)} target="_blank" rel="noreferrer noopener">
           Open {name}
         </a>
       </div>

@@ -65,6 +65,14 @@ export function mergeAppEnv(appEnv, processEnv) {
   return { ...appEnv, ...processEnv };
 }
 
+/** The sandbox terminates TLS at its proxy; other hosts must opt in explicitly. */
+export function applyRuntimePlatformEnv(processEnv) {
+  if (processEnv.E2B_SANDBOX && processEnv.AUTH_TRUST_PROXY_HEADERS === undefined) {
+    return { ...processEnv, AUTH_TRUST_PROXY_HEADERS: "true" };
+  }
+  return processEnv;
+}
+
 /**
  * Translate a child's `exit` `(code, signal)` into this process's exit status.
  *
@@ -110,7 +118,7 @@ function main(argv) {
     console.error("usage: node scripts/with-app-env.mjs <command> [args…]");
     process.exit(2);
   }
-  const env = mergeAppEnv(readAppEnv(projectRoot()), process.env);
+  const env = applyRuntimePlatformEnv(mergeAppEnv(readAppEnv(projectRoot()), process.env));
   const child = spawn(command, args, { stdio: "inherit", env });
   // The dev server is long-running and is stopped by signalling this wrapper.
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {

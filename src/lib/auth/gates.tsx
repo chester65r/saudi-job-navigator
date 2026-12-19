@@ -1,9 +1,32 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { Navigate } from "@tanstack/react-router";
-import { GROK_PROVIDERS, authEnabled, signIn, signOut } from "./client";
+import { authEnabled, signIn, signOut } from "./client";
 import { hasGateSessionMarker } from "./gate-session-marker";
-import { resolveSignInGateState } from "./sign-in-gate";
+import { resolveAuthConfiguration, resolveSignInGateState } from "./sign-in-gate";
 import { useCurrentUser, useCurrentUserState } from "./use-current-user";
+import { getAuthStatus } from "./status";
+import type { GrokProvider } from "./providers";
+
+type AuthConfiguration = {
+  loading: boolean;
+  configured: boolean;
+  devFallbackBlocked: boolean;
+  providers: readonly GrokProvider[];
+};
+
+const AuthConfigurationContext = createContext<AuthConfiguration>({
+  loading: true,
+  configured: false,
+  devFallbackBlocked: false,
+  providers: [],
+});
 
 const subscribeToNothing = () => () => {};
 const noGateSessionOnServer = () => false;
@@ -57,25 +80,99 @@ export function SignInGate({
   fallback?: ReactNode;
 }) {
   const { user, isPending } = useCurrentUserState();
+  const [configuration, setConfiguration] = useState<AuthConfiguration>({
+    loading: true,
+    configured: false,
+    devFallbackBlocked: false,
+    providers: [],
+  });
+  useEffect(() => {
+    let cancelled = false;
+    void getAuthStatus().then(
+      (status) => {
+        if (!cancelled) {
+          setConfiguration({
+            loading: false,
+            ...resolveAuthConfiguration(status),
+            providers: status.providers,
+          });
+        }
+      },
+      () => {
+        if (!cancelled) {
+          setConfiguration({
+            loading: false,
+            configured: false,
+            devFallbackBlocked: !authEnabled,
+            providers: [],
+          });
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const state = resolveSignInGateState({ isPending, hasUser: user !== null });
-  if (state === "pending") return null;
-  if (state === "signed_in") return <>{children}</>;
-  return <>{fallback ?? <SignInButtons />}</>;
+  let content: ReactNode = null;
+  if (!configuration.loading && state !== "pending") {
+    if (
+      configuration.devFallbackBlocked ||
+      (authEnabled && !configuration.configured && !user)
+    ) {
+      content = (
+        <main className="mx-auto flex min-h-dvh w-full max-w-xl items-center px-6">
+          <section className="w-full border border-border bg-surface p-6" role="alert">
+            <h1 className="text-2xl font-medium">
+              {configuration.devFallbackBlocked
+                ? "Sign-in is required for this deployment"
+                : "Sign-in is not configured"}
+            </h1>
+            <p className="mt-3 text-sm leading-6 text-muted">
+              Configure Google or Grok OAuth on the server. The shared development identity is available only when auth is explicitly disabled and no real database is configured; protected data never falls back to that identity in a deployment.
+            </p>
+          </section>
+        </main>
+      );
+    } else if (state === "signed_in") {
+      content = children;
+    } else {
+      content = fallback ?? <SignInButtons />;
+    }
+  }
+  return (
+    <AuthConfigurationContext.Provider value={configuration}>
+      {content}
+    </AuthConfigurationContext.Provider>
+  );
 }
 
 export function SignInButtons() {
+  const { providers } = useContext(AuthConfigurationContext);
+  const [pendingProvider, setPendingProvider] = useState<string | null>(null);
+  const [error, setError] = useState("");
   return (
     <div className="flex w-full max-w-sm flex-col gap-2">
-      {GROK_PROVIDERS.map((p) => (
+      {providers.map((p) => (
         <button
           key={p.providerId}
           type="button"
-          onClick={() => signIn(p.providerId, { callbackURL: "/" })}
-          className="w-full cursor-pointer rounded-md border border-neutral-300 px-4 py-2 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-900"
+          disabled={pendingProvider !== null}
+          onClick={() => {
+            setError("");
+            setPendingProvider(p.providerId);
+            void signIn(p.providerId, { callbackURL: "/" }).catch((reason: unknown) => {
+              setError(reason instanceof Error ? reason.message : "Sign-in failed");
+              setPendingProvider(null);
+            });
+          }}
+          className="w-full cursor-pointer rounded-md border border-neutral-300 px-4 py-2 hover:bg-neutral-100 disabled:cursor-wait disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-900"
         >
-          Continue with {p.label}
+          {pendingProvider === p.providerId ? "Opening sign-in…" : `Continue with ${p.label}`}
         </button>
       ))}
+      {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
     </div>
   );
 }
@@ -112,7 +209,7 @@ export function UserButton() {
           {label.charAt(0).toUpperCase()}
         </span>
       )}
-      <span className="text-sm font-medium">{label}</span>
+      <span className="hidden max-w-40 truncate text-sm font-medium sm:inline">{label}</span>
       {authEnabled && !gateSession && (
         <button
           type="button"

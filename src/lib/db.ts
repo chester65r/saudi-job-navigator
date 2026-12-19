@@ -59,13 +59,16 @@ const globalRef = globalThis as typeof globalThis & {
  *   int8/bigint (incl. count(*)) -> number (past 2^53 loses precision — cast
  *                                   `::text` if you ever need huge integers)
  *   date                         -> 'YYYY-MM-DD' string
+ *   timestamptz                  -> ISO 8601 string
  *   interval                     -> Postgres interval text
  * numeric already comes back as a string on both (arbitrary precision).
  */
 const OID_INT8 = 20;
 const OID_DATE = 1082;
+const OID_TIMESTAMPTZ = 1184;
 const OID_INTERVAL = 1186;
 const identity = (v: string) => v;
+const isoTimestamp = (value: string) => new Date(value).toISOString();
 
 type Run = <T>(text: string, params: unknown[]) => Promise<T[]>;
 
@@ -89,11 +92,22 @@ function createNeonSql(): Promise<Sql> {
   globalRef.__pgSqlPromise__ ??= (async () => {
     // Regular Postgres driver: node-postgres (`pg`) — works directly with Neon's
     // pooled endpoint. One pool per process; warm serverless instances reuse it.
-    const { Pool, types } = await import("pg");
-    types.setTypeParser(OID_INT8, Number);
-    types.setTypeParser(OID_DATE, identity);
-    types.setTypeParser(OID_INTERVAL, identity);
-    const pool = new Pool({ connectionString: databaseUrl });
+    const { Pool, types: pgTypes } = await import("pg");
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      // Pool-scoped parsers keep this app's JSON contract without mutating
+      // pg's process-global registry used by Better Auth's independent pool.
+      types: {
+        getTypeParser(oid, format) {
+          if (format === "text") {
+            if (oid === OID_INT8) return Number;
+            if (oid === OID_DATE || oid === OID_INTERVAL) return identity;
+            if (oid === OID_TIMESTAMPTZ) return isoTimestamp;
+          }
+          return pgTypes.getTypeParser(oid, format);
+        },
+      },
+    });
     return toSql(async <T>(text: string, params: unknown[]) => {
       const res = await pool.query(text, params);
       return res.rows as T[];
@@ -115,6 +129,7 @@ async function createPgliteSql(): Promise<Sql> {
       parsers: {
         [OID_INT8]: Number,
         [OID_DATE]: identity,
+        [OID_TIMESTAMPTZ]: isoTimestamp,
         [OID_INTERVAL]: identity,
       },
     });
@@ -131,12 +146,12 @@ async function createPgliteSql(): Promise<Sql> {
 
   // Apply migrations/ (the single schema source) so preview matches production.
   // SQL is inlined by the bundler via import.meta.glob (no runtime fs); applied
-  // files are tracked in _migrations. The glob does not descend, so the opt-in
-  // auth schema under migrations/auth/ stays out. Runs once per module instance
-  // — so an HMR reload after adding a migration file applies it live — with
-  // passes serialized on a global chain so concurrent callers never
+  // files are tracked in _migrations. The glob does not descend. Auth tables are
+  // selected by the same VITE_AUTH_ENABLED flag as the Postgres migrator.
+  // Passes are serialized on a global chain so concurrent callers never
   // double-apply.
   const migrate = async (): Promise<void> => {
+    const includeAuth = process.env.VITE_AUTH_ENABLED?.trim() !== "false";
     const migrations = import.meta.glob("/migrations/*.sql", {
       query: "?raw",
       import: "default",
@@ -146,7 +161,7 @@ async function createPgliteSql(): Promise<Sql> {
       "select name from _migrations",
     );
     const done = doneRows.rows.map((r) => r.name);
-    for (const { name, path } of pendingMigrations(Object.keys(migrations), done)) {
+    for (const { name, path } of pendingMigrations(Object.keys(migrations), done, { includeAuth })) {
       // Apply + record atomically (parity with scripts/migrate.mjs) so a failed
       // statement can't leave a file half-applied but untracked.
       await pg.transaction(async (tx) => {

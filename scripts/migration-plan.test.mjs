@@ -16,8 +16,7 @@ import { projectRoot } from "./with-app-env.mjs";
 const AUTH_MIGRATION = "0001_auth.sql";
 
 /**
- * The auth-on copy of the Better Auth schema and its source, or null when the
- * app has not turned sign-in on (the shipped state).
+ * The top-level Better Auth schema and its source, or null when either is absent.
  */
 function authSchemaCopy(root) {
   const copy = join(root, "migrations", AUTH_MIGRATION);
@@ -56,13 +55,18 @@ test("non-.sql entries are dropped (readdir also yields the auth/ directory)", (
   assert.deepEqual(pendingMigrations(["auth", "README.md"], []), []);
 });
 
-test("the auth schema ships outside the globbed directory", () => {
+test("auth schema selection follows the explicit auth mode", () => {
   const migrationsDir = join(projectRoot(), "migrations");
+  const entries = readdirSync(migrationsDir);
   assert.equal(
-    pendingMigrations(readdirSync(migrationsDir), []).some((m) => m.name === "0001_auth.sql"),
-    false,
+    pendingMigrations(entries, []).some((m) => m.name === AUTH_MIGRATION),
+    true,
+    "auth-enabled deployments need the top-level Better Auth tables",
   );
-  assert.ok(readdirSync(join(migrationsDir, "auth")).includes("0001_auth.sql"));
+  const authOff = pendingMigrations(entries, [], { includeAuth: false });
+  assert.equal(authOff.some((m) => m.name === AUTH_MIGRATION), false);
+  assert.equal(authOff.some((m) => m.name === "0002_career_applications.sql"), true);
+  assert.ok(readdirSync(join(migrationsDir, "auth")).includes(AUTH_MIGRATION));
 });
 
 test("this workspace's auth schema copy is byte-identical to its source", () => {

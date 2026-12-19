@@ -21,11 +21,11 @@ Saudi Job Navigator is a native Android application written in Kotlin and Jetpac
 
 1. Open the **AI** tab in the app.
 2. Choose Google Gemini or Microsoft Foundry.
-3. For Foundry, keep the prefilled resource endpoint or replace it with your Foundry HTTPS endpoint, then enter the exact deployment name configured in that resource.
+3. For Foundry, enter your own HTTPS resource endpoint ending in `.openai.azure.com` or `.services.ai.azure.com`, then enter the exact deployment name configured in that resource.
 4. Enter the Foundry API key and save. The key is encrypted with an Android Keystore AES-GCM key; it is never stored in the repository.
 5. If a Foundry request fails, the same task automatically falls back to Gemini.
 
-The resource endpoint is prefilled from the previous Velocity Agent implementation. The deployment field is intentionally blank: enter the exact deployment name shown in your Foundry resource. A model catalog name and a deployment name are not necessarily identical.
+The resource endpoint and deployment fields are intentionally blank: enter the endpoint and exact deployment name shown in your Foundry resource. No legacy endpoint or credentials are embedded, and a model catalog name and deployment name are not necessarily identical.
 
 ### Build requirements
 
@@ -62,7 +62,17 @@ Do not commit a keystore or its passwords. Without release signing values, the r
 - **Database & Auth:** PostgreSQL (via `DATABASE_URL`) or embedded PGlite in local dev, with Better Auth (`src/lib/auth/server.ts`, supporting Grok broker OAuth or standalone `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`) and migrations in `migrations/`.
 - **Internal AI Analysis:** `src/lib/ai-analyzer.ts` and `src/lib/assist.ts` support Google Gemini (`GEMINI_API_KEY`), xAI (`XAI_API_KEY`), and deterministic local job/pipeline analysis when no external key is set.
 - **Career-Ops Integration:** `src/lib/chimera-client.ts` connects the web UI to `chimera_api.py` (`CHIMERA_API_URL`, `CHIMERA_API_TOKEN`) and persists applications/evaluations via `src/lib/career-server.ts`.
-- **Commands:** `npm run dev`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, or build standalone via `Dockerfile`.
+- **Commands:** Node.js 24.12+ is required. Run `npm run dev`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, or build standalone via `Dockerfile`.
+
+#### Web auth and deployment
+
+1. Start from `.env.example`. Set a random `BETTER_AUTH_SECRET`, `VITE_AUTH_ENABLED=true`, a real database, and either the Grok broker credentials or standalone Google credentials. Auth-disabled mode is local-only: setting `DATABASE_URL` while auth is disabled fails closed instead of sharing a development identity.
+2. Set `BETTER_AUTH_URL` to the public app origin, optionally including a mount such as `https://jobs.example.com/saudi`. A full URL ending in `/api/auth` is also accepted. Register the resulting `<mount>/api/auth/callback/<provider>` URL with the provider. For a custom-mounted browser build, set `VITE_AUTH_BASE_URL` to the same-origin full auth endpoint; path-based previews derive it automatically.
+3. Additional callback hosts use `BETTER_AUTH_ALLOWED_HOSTS`. If a proxy strips the mount, it must supply the validated `X-Forwarded-Prefix`. Unknown prefixes are not guessed.
+4. Set `AUTH_TRUST_PROXY_HEADERS=true` only when a trusted reverse proxy supplies both `X-Forwarded-Host` and `X-Forwarded-Proto`. The E2B sandbox launcher defaults this on; direct deployments default off so clients cannot spoof callback hosts.
+5. Apply migrations with `npm run db:migrate`. Migration discovery is intentionally non-recursive, so auth deployments need the top-level `migrations/0001_auth.sql` as well as the later top-level migrations.
+
+Dummy provider values are useful only for testing URL generation; they do not verify a real OAuth callback or provider-issued account link. The disposable PostgreSQL/browser suites use manually created users and signed session cookies to verify session enforcement and per-user isolation; they are not OAuth tests. Never commit real provider or database credentials.
 
 ### Career Operations evaluation (`chimera_api.py` / `career_ops_engine.py`)
 
@@ -84,8 +94,13 @@ The Android application prepares content and opens the official application dest
 
 ### Development notes
 
-- Run the Firestore rules suite with `npm ci && npm run test:firestore` (requires JDK 17 for the emulator).
+- Run web unit tests, lint, and type checking with `npm test`, `npm run lint`, and `npm run typecheck`.
+- Run both embedded-database modes with `npm run check:pglite`.
+- Run the disposable real-PostgreSQL suite with `npm run check:postgres`. It creates and removes its own cluster; no external database is read or modified.
+- Install Playwright Chromium with `npx playwright install chromium`, then run `npm run check:postgres:browser` and `npm run test:e2e`. The first command additionally checks signed-in Alice/Bob workspace isolation in Chromium using manual fixtures, not Google OAuth. `CHROME_PATH` can select an existing Chromium binary.
+- Run the Firestore rules suite with `npm ci && npm run test:firestore` (requires JDK 17 for the official emulator).
 - Run Android checks with `./gradlew :app:testDebugUnitTest :app:assembleDebug`.
+- Build the standalone Node image with `docker build -t dawam-local .`. For an explicit local demo only, run `docker run --rm -p 8080:8080 -e VITE_AUTH_ENABLED=false dawam-local`; do not expose auth-disabled mode as a multi-user deployment. The image uses Nitro's `node-server` preset and installs production dependencies for its startup migrator.
 - Keep personal contact details in the user's private profile, not in source code.
 - Never commit API keys, Firebase configuration, signing keys, or local environment files.
 - Generated Gradle caches and build outputs are ignored.
@@ -108,11 +123,11 @@ The Android application prepares content and opens the official application dest
 
 1. افتح تبويب **AI** داخل التطبيق.
 2. اختر Google Gemini أو Microsoft Foundry.
-3. بالنسبة لـ Foundry، أبقِ نقطة النهاية المعبّأة مسبقًا أو استبدلها بنقطة نهاية HTTPS الخاصة بموردك، ثم أدخل اسم النشر (Deployment) الضبط في ذلك المورد بالضبط.
+3. بالنسبة لـ Foundry، أدخل نقطة نهاية HTTPS الخاصة بموردك والمنتهية بـ `.openai.azure.com` أو `.services.ai.azure.com`، ثم أدخل اسم النشر (Deployment) المضبوط في ذلك المورد بالضبط.
 4. أدخل مفتاح Foundry API واحفظه. يُشفَّر المفتاح بمفتاح AES-GCM من Android Keystore ولا يُخزَّن في المستودع أبدًا.
 5. إذا فشل طلب Foundry، تنتقل المهمة نفسها تلقائيًا إلى Gemini.
 
-نقطة النهاية معبّأة مسبقًا من تنفيذ Velocity Agent السابق. حقل النشر فارغ عمدًا: أدخل اسم النشر الظاهر في مورد Foundry لديك بالضبط؛ اسم النموذج في الكتالوج واسم النشر ليسا بالضرورة متطابقين.
+حقل نقطة النهاية وحقل النشر فارغان عمدًا: أدخل نقطة النهاية واسم النشر الظاهرين في مورد Foundry لديك بالضبط. لا توجد نقطة نهاية قديمة أو بيانات اعتماد مضمّنة، واسم النموذج في الكتالوج واسم النشر ليسا بالضرورة متطابقين.
 
 ### متطلبات البناء
 
@@ -163,8 +178,13 @@ python3 -m unittest -v test_career_ops.py test_chimera_job_pipeline.py test_chim
 
 ### ملاحظات التطوير
 
-- شغّل اختبارات قواعد Firestore بأمر `npm ci && npm run test:firestore` (يتطلب JDK 17 للمحاكي).
+- شغّل اختبارات الويب وفحص الأنواع بأوامر `npm test` و`npm run lint` و`npm run typecheck`.
+- شغّل وضعي قاعدة البيانات المضمّنة بأمر `npm run check:pglite`.
+- شغّل مجموعة PostgreSQL الحقيقية المؤقتة بأمر `npm run check:postgres`. تنشئ المجموعة ثم تحذفها ولا تقرأ أي قاعدة خارجية أو تعدّلها.
+- ثبّت Chromium بأمر `npx playwright install chromium`، ثم شغّل `npm run check:postgres:browser` و`npm run test:e2e`. يتحقّق الأمر الأول أيضاً في المتصفح من عزل ملفي Alice وBob بجلسات اختبار موقّعة يدوياً، وليس عبر Google OAuth.
+- شغّل اختبارات قواعد Firestore بأمر `npm ci && npm run test:firestore` (يتطلب JDK 17 للمحاكي الرسمي).
 - شغّل فحوصات أندرويد بأمر `./gradlew :app:testDebugUnitTest :app:assembleDebug`.
+- ابنِ صورة Node المستقلة بأمر `docker build -t dawam-local .`. وللعرض المحلي الصريح فقط شغّلها بأمر `docker run --rm -p 8080:8080 -e VITE_AUTH_ENABLED=false dawam-local`؛ لا تكشف وضع المصادقة المعطّل كتطبيق متعدد المستخدمين. تستخدم الصورة إعداد Nitro ‏`node-server` وتثبّت اعتماديات التشغيل لترحيل قاعدة البيانات عند البدء.
 - أبقِ بيانات التواصل الشخصية في ملف المستخدم الخاص، وليس في الشيفرة المصدرية.
 - لا ترفع أبدًا مفاتيح API أو إعدادات Firebase أو مفاتيح التوقيع أو ملفات البيئة المحلية.
 - ذاكرة Gradle المؤقتة ومخرجات البناء مستثناة من المستودع.

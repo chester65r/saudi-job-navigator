@@ -1,67 +1,137 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const PORT = Number(process.env.E2E_PORT || 4173);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-async function waitForServer(url, timeoutMs = 15000) {
+async function waitForServer(url, child, logs, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`Preview server exited before becoming ready:\n${logs()}`);
+    }
     try {
       const res = await fetch(url);
       if (res.ok) return;
     } catch {
-      // retry
+      // The listener may not be bound yet.
     }
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((resolve) => setTimeout(resolve, 300));
   }
-  throw new Error(`Preview server did not start within ${timeoutMs}ms`);
+  throw new Error(`Preview server did not start within ${timeoutMs}ms:\n${logs()}`);
 }
 
-const server = spawn(
-  "node",
-  ["scripts/with-app-env.mjs", "vite", "dev", "--host", "127.0.0.1", "--port", String(PORT)],
-  { stdio: "ignore", env: { ...process.env, VITE_AUTH_ENABLED: "false" } },
-);
+async function stopServer(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise((resolve) => {
+    const force = setTimeout(() => child.kill("SIGKILL"), 3_000);
+    const done = setTimeout(resolve, 5_000);
+    child.once("exit", () => {
+      clearTimeout(force);
+      clearTimeout(done);
+      resolve();
+    });
+    child.kill("SIGTERM");
+  });
+}
 
-import { existsSync } from "node:fs";
+const serverEnv = { ...process.env, VITE_AUTH_ENABLED: "false" };
+// This smoke explicitly exercises the no-database development mode.
+delete serverEnv.DATABASE_URL;
+let serverOutput = "";
+const server = spawn(
+  process.execPath,
+  [
+    join(root, "scripts", "with-app-env.mjs"),
+    process.execPath,
+    join(root, "node_modules", "vite", "bin", "vite.js"),
+    "dev",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    String(PORT),
+    "--strictPort",
+    "--bypass-lock",
+  ],
+  {
+    cwd: root,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: serverEnv,
+  },
+);
+const appendServerOutput = (chunk) => {
+  serverOutput = `${serverOutput}${chunk}`.slice(-20_000);
+};
+server.stdout.on("data", appendServerOutput);
+server.stderr.on("data", appendServerOutput);
+const logs = () => serverOutput;
 
 async function launchBrowser() {
+  if (process.env.CHROME_PATH && existsSync(process.env.CHROME_PATH)) {
+    return chromium.launch({
+      headless: true,
+      executablePath: process.env.CHROME_PATH,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+  }
   try {
     return await chromium.launch({ headless: true });
-  } catch (err) {
-    const sysChrome = process.env.CHROME_PATH || "/usr/bin/google-chrome";
-    if (existsSync(sysChrome)) {
-      return await chromium.launch({ headless: true, executablePath: sysChrome });
+  } catch (error) {
+    const systemChrome = process.env.CHROME_PATH || "/usr/bin/google-chrome";
+    if (existsSync(systemChrome)) {
+      return chromium.launch({ headless: true, executablePath: systemChrome });
     }
-    throw err;
+    throw error;
   }
 }
 
 let browser;
 try {
-  await waitForServer(BASE_URL);
+  await waitForServer(BASE_URL, server, logs);
+
+  // Direct probes must not initialize Better Auth against the intentionally
+  // absent auth schema when sign-in is disabled.
+  const session = await fetch(`${BASE_URL}/api/auth/get-session`);
+  assert.equal(session.status, 200);
+  assert.equal(session.headers.get("cache-control"), "no-store");
+  assert.equal(await session.text(), "null");
+  const headSession = await fetch(`${BASE_URL}/api/auth/get-session`, { method: "HEAD" });
+  assert.equal(headSession.status, 200);
+  assert.equal(await headSession.text(), "");
+  const disabledSignIn = await fetch(`${BASE_URL}/api/auth/sign-in/social`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(disabledSignIn.status, 404);
+
   browser = await launchBrowser();
   const page = await browser.newPage();
   const pageErrors = [];
-  page.on("pageerror", (err) => pageErrors.push(err.message));
-  page.on("response", (res) => {
-    if (res.status() >= 400) {
-      console.error(`HTTP ${res.status()} on ${res.url()}`);
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("response", (response) => {
+    if (response.status() >= 400) {
+      console.error(`HTTP ${response.status()} on ${response.url()}`);
     }
   });
 
-  await page.goto(BASE_URL, { waitUntil: "networkidle" });
-  await page.getByRole("button", { name: "Track" }).click();
-  await page.getByRole("heading", { name: "Track" }).waitFor({ timeout: 5000 });
+  await page.goto(BASE_URL, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: /^Track/ }).click();
+  await page.getByRole("heading", { name: "Track" }).waitFor({ timeout: 5_000 });
   await page.getByRole("button", { name: "Analyze AI" }).click();
-  await page.getByText(/Pipeline Health:/i).waitFor({ timeout: 15000 });
+  await page.getByText(/Pipeline Health:/i).waitFor({ timeout: 15_000 });
 
   assert.deepEqual(pageErrors, []);
-  console.log("E2E smoke passed: Pipeline AI analysis rendered cleanly.");
+  console.log("E2E smoke passed: Pipeline AI analysis rendered cleanly (auth off).");
+} catch (error) {
+  throw new Error(`${error.message}\nVite logs:\n${logs()}`);
 } finally {
   if (browser) await browser.close();
-  server.kill("SIGTERM");
+  await stopServer(server);
 }

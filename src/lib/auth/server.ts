@@ -41,6 +41,14 @@ import { GATE_PROVIDER_ID, gateIdentitySessions } from "./gate-session.server";
 import { GROK_PROVIDERS } from "./providers";
 import { pgliteDialect } from "./pglite-dialect";
 import {
+  appPrefixFromAuthBaseURL,
+  authBasePath,
+  normalizeAppPrefix,
+  normalizeAuthBaseURL,
+  requestAuthBaseURL,
+} from "./auth-url";
+import { shouldTrustAuthProxyHeaders } from "./request-host.server";
+import {
   GROK_ISSUER_DEFAULT,
   PREVIEW_ALLOWED_HOSTS,
   PREVIEW_CLIENT_ID,
@@ -72,7 +80,7 @@ const env = (key: string): string | undefined => {
 
 // Explicit off-switch. The deployer sets `VITE_AUTH_ENABLED=true` when it
 // provisions auth; set it to "false" to force auth off everywhere (dev user).
-const authDisabled = env("VITE_AUTH_ENABLED") === "false";
+export const authDisabled = env("VITE_AUTH_ENABLED") === "false";
 
 // Broker federation creds: the deployer injects a per-app client when deployed;
 // otherwise fall back to the shared live-preview client, which the broker accepts
@@ -82,13 +90,13 @@ const grokClientId = env("GROK_AUTH_CLIENT_ID") ?? PREVIEW_CLIENT_ID;
 const grokClientSecret = env("GROK_AUTH_CLIENT_SECRET") ?? PREVIEW_CLIENT_SECRET;
 const googleClientId = env("GOOGLE_CLIENT_ID");
 const googleClientSecret = env("GOOGLE_CLIENT_SECRET");
-const standaloneGoogleEnabled =
-  !authDisabled && Boolean(googleClientId && googleClientSecret);
+export const grokOAuthEnabled =
+  !authDisabled && Boolean(grokClientId && grokClientSecret);
+export const standaloneGoogleEnabled =
+  !authDisabled && !grokOAuthEnabled && Boolean(googleClientId && googleClientSecret);
 
 /** True when federated sign-in is active (real auth is enforced). */
-export const authConfigured =
-  !authDisabled &&
-  (Boolean(grokClientId && grokClientSecret) || standaloneGoogleEnabled);
+export const authConfigured = grokOAuthEnabled || standaloneGoogleEnabled;
 
 // This app's own Better Auth origin. When deployed the deployer injects the
 // public URL. In the sandbox live preview there's no fixed URL (each preview gets
@@ -96,7 +104,20 @@ export const authConfigured =
 // it derives the origin per-request from the (proxied) host, validated against the
 // preview allowlist, which makes the OAuth `redirect_uri` the concrete preview URL
 // the broker's preview client accepts.
-const explicitBaseURL = env("BETTER_AUTH_URL");
+const configuredBaseURL = env("BETTER_AUTH_URL");
+const explicitBaseURL = configuredBaseURL
+  ? normalizeAuthBaseURL(configuredBaseURL)
+  : undefined;
+const configuredPrefix = env("BETTER_AUTH_BASE_PATH");
+export const AUTH_PATH_PREFIX = explicitBaseURL
+  ? appPrefixFromAuthBaseURL(explicitBaseURL)
+  : configuredPrefix
+    ? normalizeAppPrefix(configuredPrefix)
+    : "";
+if (explicitBaseURL && configuredPrefix && AUTH_PATH_PREFIX !== normalizeAppPrefix(configuredPrefix)) {
+  throw new Error("BETTER_AUTH_BASE_PATH conflicts with the path in BETTER_AUTH_URL");
+}
+const explicitBasePath = explicitBaseURL ? authBasePath(explicitBaseURL) : "/api/auth";
 // Explicit `string[]` (not a readonly tuple) — Better Auth's DynamicBaseURLConfig
 // requires a mutable `allowedHosts: string[]`.
 const previewAllowedHosts: string[] = [...PREVIEW_ALLOWED_HOSTS];
@@ -111,17 +132,22 @@ const LOCAL_DEV_ORIGINS: string[] = [
 const baseURL = explicitBaseURL ?? {
   // Include loopback hosts so dynamic baseURL resolves for local email/password
   // (not only the preview wildcard).
-  allowedHosts: [...previewAllowedHosts, "localhost", "127.0.0.1", "[::1]"],
-  // `auto` → trust both http:// and https:// expansions of allowedHosts
-  // (preview is https; local dev is http).
+  allowedHosts: [
+    ...previewAllowedHosts,
+    "localhost:*",
+    "127.0.0.1:*",
+    "[::1]:*",
+  ],
+  // `auto` supports HTTPS previews and HTTP loopback development. There is
+  // deliberately no fallback: an unlisted Host must fail, not mint localhost
+  // OAuth callbacks that look successful.
   protocol: "auto" as const,
-  fallback: "http://localhost:8080",
 };
 
 // Origins Better Auth accepts on credentialed POSTs (sign-up/sign-in, etc.).
 // Missing entries here surface as FORBIDDEN "Invalid origin".
 const trustedOrigins: string[] = explicitBaseURL
-  ? [explicitBaseURL, ...LOCAL_DEV_ORIGINS]
+  ? [new URL(explicitBaseURL).origin, ...LOCAL_DEV_ORIGINS]
   : [
       // Host wildcards (matched against Origin's host)
       ...previewAllowedHosts,
@@ -155,7 +181,7 @@ export const SESSION_TOKEN_COOKIE = "__Host-grok-auth.session_token";
 
 // Built separately so the `betterAuth({...})` call stays easy to edit without
 // breaking brackets (models often trip on the conditional plugin spread).
-const grokOAuthPlugin = authConfigured
+const grokOAuthPlugin = grokOAuthEnabled
   ? genericOAuth({
       config: GROK_PROVIDERS.map(({ providerId, idp }) => ({
         providerId,
@@ -177,8 +203,10 @@ const grokOAuthPlugin = authConfigured
     })
   : null;
 
-export const auth = betterAuth({
-  baseURL,
+function buildAuth(override?: { baseURL: string; basePath: string }) {
+  return betterAuth({
+  baseURL: override?.baseURL ?? baseURL,
+  basePath: override?.basePath ?? explicitBasePath,
   // Deployed apps inject BETTER_AUTH_SECRET. Preview: process-stable secret on
   // globalThis so HMR doesn't invalidate PGLite-backed sessions (see above).
   secret: env("BETTER_AUTH_SECRET") ?? previewAuthSecret(),
@@ -189,24 +217,20 @@ export const auth = betterAuth({
   // local loopback variants, or clients get "Invalid origin".
   trustedOrigins,
 
-  // Encrypt broker-issued OAuth tokens at rest, and treat the broker's upstreams
-  // as trusted first-party identities. The broker owns identity and X emails are
-  // synthetic/unverified, so WITHOUT this a login can fail with
-  // `account_not_linked` (Better Auth refuses to attach an untrusted, unverified
-  // identity to an existing user). Google and X carry DISTINCT emails, so this
-  // never merges them into one user — they stay separate identities.
+  // Encrypt broker-issued OAuth tokens at rest. Never implicitly merge accounts
+  // because two providers report the same email: only an authenticated explicit
+  // linking flow may establish that relationship.
   account: {
     encryptOAuthTokens: true,
     accountLinking: {
       enabled: true,
+      disableImplicitLinking: true,
+      requireLocalEmailVerified: true,
       trustedProviders: [
         ...GROK_PROVIDERS.map((p) => p.providerId),
         GATE_PROVIDER_ID,
         ...(standaloneGoogleEnabled ? ["google"] : []),
       ],
-      // X's synthetic email is never "verified", so don't gate linking on the
-      // local user's email-verified state.
-      requireLocalEmailVerified: false,
     },
   },
 
@@ -239,6 +263,9 @@ export const auth = betterAuth({
   // Secure + the names ourselves. (Browsers allow Secure cookies on
   // `http://localhost`, so local dev still works.)
   advanced: {
+    // Preview platforms terminate TLS and forward the public host/protocol.
+    // Dynamic baseURL still validates the resulting host against allowedHosts.
+    trustedProxyHeaders: shouldTrustAuthProxyHeaders(),
     useSecureCookies: false,
     defaultCookieAttributes: { secure: true, sameSite: "lax", path: "/" },
     cookies: {
@@ -268,7 +295,32 @@ export const auth = betterAuth({
     // last so it runs after every other plugin's hooks.
     tanstackStartCookies(),
   ],
-});
+  });
+}
+
+type AuthInstance = ReturnType<typeof buildAuth>;
+export const auth = buildAuth();
+
+// Only prefixed dynamic previews need separate Better Auth contexts. Keep the
+// cache bounded because prefixes are request-derived on path-based preview hosts.
+const prefixedAuthInstances = new Map<string, AuthInstance>();
+const MAX_PREFIXED_AUTH_INSTANCES = 16;
+
+/** Resolve the auth context whose callback URL matches this canonical request. */
+export function authForRequest(request: Request): AuthInstance {
+  if (explicitBaseURL) return auth;
+  const requestBaseURL = requestAuthBaseURL(request, AUTH_PATH_PREFIX);
+  if (!requestBaseURL) return auth;
+  const existing = prefixedAuthInstances.get(requestBaseURL);
+  if (existing) return existing;
+  const created = buildAuth({ baseURL: requestBaseURL, basePath: authBasePath(requestBaseURL) });
+  if (prefixedAuthInstances.size >= MAX_PREFIXED_AUTH_INSTANCES) {
+    const oldest = prefixedAuthInstances.keys().next().value;
+    if (oldest) prefixedAuthInstances.delete(oldest);
+  }
+  prefixedAuthInstances.set(requestBaseURL, created);
+  return created;
+}
 
 export function readSessionToken(): string | null {
   return getCookie(SESSION_TOKEN_COOKIE) ?? null;

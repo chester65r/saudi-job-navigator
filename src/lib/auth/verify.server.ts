@@ -31,8 +31,8 @@ export const DEV_USER_ID = "dev-user";
 
 /**
  * Thrown by `requireUserId` when the caller has no valid session. Carries
- * `status: 401`; the message is a stable contract — match
- * `err.message === "Unauthorized"` client-side to send the visitor to sign-in.
+ * `status: 401`; `authMiddleware` converts it to a thrown HTTP 401 Response so
+ * the server-function transport preserves the status and rejects the client call.
  */
 export class UnauthorizedError extends Error {
   readonly status = 401;

@@ -4,12 +4,10 @@
  * (deploy, `readdir`) and `src/lib/db.ts` (PGLite preview, `import.meta.glob`).
  *
  * Applied files are keyed by BASENAME, so the same file applies once no matter
- * which directory it is globbed from. That is what makes the auth schema safe to
- * copy from `migrations/auth/` into `migrations/` when an app turns sign-in on:
- * a database that already has `0001_auth.sql` will not re-run it.
- *
- * Neither applier descends into subdirectories, so `migrations/auth/*.sql` is
- * out of scope for both until it is copied up.
+ * which directory it is globbed from. The non-recursive appliers read the
+ * top-level auth copy; `includeAuth: false` excludes it for auth-disabled apps.
+ * The copy under `migrations/auth/` is a source reference and is never read
+ * directly by either applier.
  */
 
 /**
@@ -34,13 +32,15 @@ export function isMigrationFile(path) {
  * Non-`.sql` entries (a `readdir` also yields `migrations/auth/`) are dropped.
  * @param {Iterable<string>} paths
  * @param {Iterable<string>} applied
+ * @param {{ includeAuth?: boolean }} options
  * @returns {Array<{ name: string, path: string }>}
  */
-export function pendingMigrations(paths, applied) {
+export function pendingMigrations(paths, applied, { includeAuth = true } = {}) {
   const done = new Set(applied);
   return [...paths]
     .filter(isMigrationFile)
     .map((path) => ({ name: migrationName(path), path }))
     .sort((a, b) => a.name.localeCompare(b.name))
+    .filter(({ name }) => includeAuth || name !== "0001_auth.sql")
     .filter(({ name }) => !done.has(name));
 }

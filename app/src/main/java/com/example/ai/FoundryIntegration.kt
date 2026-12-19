@@ -19,6 +19,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -29,9 +30,10 @@ import javax.crypto.spec.GCMParameterSpec
  * Android Keystore AES-GCM key. Client-held keys can still be accessed on a compromised device;
  * public services should prefer an authenticated server-side proxy with per-user rate limits.
  */
-class FoundrySettingsStore(context: Context) {
+class FoundrySettingsStore(context: Context, userId: String) {
+    private val namespace = namespaceFor(userId)
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences("$PREFS_NAME.$namespace", Context.MODE_PRIVATE)
 
     val endpoint: String get() = prefs.getString(KEY_ENDPOINT, DEFAULT_ENDPOINT).orEmpty()
     val deployment: String get() = prefs.getString(KEY_DEPLOYMENT, DEFAULT_DEPLOYMENT).orEmpty()
@@ -132,13 +134,14 @@ class FoundrySettingsStore(context: Context) {
 
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null)
+        val keyAlias = "$KEY_ALIAS.$namespace"
+        val existing = keyStore.getKey(keyAlias, null)
         if (existing is SecretKey) return existing
 
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEY_STORE)
         generator.init(
             KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
+                keyAlias,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
             )
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -152,7 +155,7 @@ class FoundrySettingsStore(context: Context) {
     companion object {
         const val PROVIDER_GEMINI = "gemini"
         const val PROVIDER_FOUNDRY = "foundry"
-        const val DEFAULT_ENDPOINT = "https://chesterxonlineagentai-resource.openai.azure.com/openai/v1"
+        const val DEFAULT_ENDPOINT = ""
         const val DEFAULT_DEPLOYMENT = ""
         private const val PREFS_NAME = "wazifati_ai_provider"
         private const val KEY_ENDPOINT = "foundry_endpoint"
@@ -165,6 +168,15 @@ class FoundrySettingsStore(context: Context) {
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_BYTES = 12
         private const val GCM_TAG_BITS = 128
+
+        internal fun namespaceFor(userId: String): String {
+            val clean = userId.trim()
+            require(clean.isNotEmpty() && clean.length <= 128) { "A valid user ID is required." }
+            return MessageDigest.getInstance("SHA-256")
+                .digest(clean.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                .take(32)
+        }
 
         fun isSupportedEndpoint(value: String): Boolean {
             return try {
