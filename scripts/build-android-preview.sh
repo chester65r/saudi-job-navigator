@@ -69,22 +69,11 @@ fi
 CMDLINE_TOOLS_ARCHIVE=$WORK/commandlinetools-linux.zip
 CMDLINE_TOOLS_FILENAME='commandlinetools-linux-15859902_latest.zip'
 CMDLINE_TOOLS_URL="https://dl.google.com/android/repository/$CMDLINE_TOOLS_FILENAME"
-CMDLINE_TOOLS_METADATA=$WORK/android-repository2-3.xml
+# Independently published by Arm's Android setup guide for this exact archive.
+CMDLINE_TOOLS_SHA256='4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583'
 if [[ ! -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]]; then
   echo "[android] Downloading Android command-line tools"
   fetch "$CMDLINE_TOOLS_URL" "$CMDLINE_TOOLS_ARCHIVE"
-  fetch 'https://dl.google.com/android/repository/repository2-3.xml' "$CMDLINE_TOOLS_METADATA"
-  CMDLINE_TOOLS_SHA256=$(node - "$CMDLINE_TOOLS_METADATA" "$CMDLINE_TOOLS_FILENAME" <<'NODE'
-const fs = require('node:fs');
-const [metadataFile, filename] = process.argv.slice(2);
-const xml = fs.readFileSync(metadataFile, 'utf8');
-const archives = xml.match(/<complete>[\s\S]*?<\/complete>/g) || [];
-const archive = archives.find((entry) => entry.includes(`<url>${filename}</url>`));
-const checksum = archive?.match(/<checksum>([a-f0-9]{64})<\/checksum>/)?.[1];
-if (!checksum) throw new Error(`Official SDK metadata has no SHA-256 for ${filename}`);
-process.stdout.write(checksum);
-NODE
-)
   echo "[android] Verifying command-line tools SHA-256: $CMDLINE_TOOLS_SHA256"
   verify_sha256 "$CMDLINE_TOOLS_SHA256" "$CMDLINE_TOOLS_ARCHIVE"
   unzip -t "$CMDLINE_TOOLS_ARCHIVE" >/dev/null
