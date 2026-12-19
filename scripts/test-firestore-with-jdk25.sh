@@ -27,9 +27,23 @@ if [[ ! -x "$JDK_HOME/bin/java" ]]; then
     echo "SHA-256 mismatch for $JDK_ARCHIVE" >&2
     exit 1
   }
+  # Extract beside the cache and rename only after tar succeeds. An interrupted
+  # extraction therefore cannot leave a partial JDK that passes the cache check.
+  JDK_STAGING=$WORK/jdk-25.unpacked.$$
+  rm -rf "$JDK_STAGING"
+  mkdir -p "$JDK_STAGING"
+  if ! tar -xzf "$JDK_ARCHIVE" -C "$JDK_STAGING" --strip-components=1; then
+    rm -rf "$JDK_STAGING"
+    echo "Could not extract $JDK_ARCHIVE" >&2
+    exit 1
+  fi
+  if [[ ! -x "$JDK_STAGING/bin/java" ]]; then
+    rm -rf "$JDK_STAGING"
+    echo "The extracted JDK has no executable bin/java." >&2
+    exit 1
+  fi
   rm -rf "$JDK_HOME"
-  mkdir -p "$JDK_HOME"
-  tar -xzf "$JDK_ARCHIVE" -C "$JDK_HOME" --strip-components=1
+  mv "$JDK_STAGING" "$JDK_HOME"
 fi
 
 export JAVA_HOME=$JDK_HOME

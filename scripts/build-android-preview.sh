@@ -4,6 +4,14 @@
 # UI-only placeholder builds require ALLOW_PLACEHOLDER_FIREBASE=true.
 set -euo pipefail
 
+case "${RUN_FIRESTORE_TESTS:-false}" in
+  true|false) ;;
+  *)
+    echo "RUN_FIRESTORE_TESTS must be true or false." >&2
+    exit 2
+    ;;
+esac
+
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 
@@ -271,15 +279,8 @@ fi
 echo "[android] APK ready: $ROOT/artifacts/dawam-debug.apk"
 echo "[android] SHA-256: $SHA256"
 
-case "${RUN_FIRESTORE_TESTS:-false}" in
-  true)
-    echo "[android] Running the official Firestore emulator suite with pinned JDK 25"
-    bash "$ROOT/scripts/test-firestore-with-jdk25.sh"
-    echo "[android] Firestore emulator suite passed"
-    ;;
-  false) ;;
-  *)
-    echo "RUN_FIRESTORE_TESTS must be true or false." >&2
-    exit 2
-    ;;
-esac
+if [[ "${RUN_FIRESTORE_TESTS:-false}" == "true" ]]; then
+  echo "[android] Running the official Firestore emulator suite with pinned JDK 25"
+  bash "$ROOT/scripts/test-firestore-with-jdk25.sh"
+  echo "[android] Firestore emulator suite passed"
+fi
