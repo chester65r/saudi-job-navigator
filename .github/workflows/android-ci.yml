@@ -55,9 +55,6 @@ jobs:
           npm run check:auth
           npm run check:native-design
 
-      - name: Run Firestore security rules tests
-        run: npm run test:firestore
-
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
@@ -121,3 +118,13 @@ jobs:
           APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -1)
           "${APKSIGNER}" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
           echo "::notice::CI uses an ephemeral debug certificate. Do not register this fingerprint for preview login; no physical-device or live Firebase test ran."
+
+      # firebase-tools 16 requires Java 25+; keep the Android build itself on JDK 17.
+      - name: Set up JDK 25 for Firestore emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Run Firestore security rules tests
+        run: npm run test:firestore

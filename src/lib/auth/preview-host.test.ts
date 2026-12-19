@@ -120,6 +120,22 @@ describe("preview host policy", () => {
     ]);
   });
 
+  it("fails closed for bare, embedded, and malformed wildcard patterns", () => {
+    for (const pattern of [
+      "*",
+      "*:443",
+      "foo*",
+      "*.",
+      "?",
+      "preview.grok.mil?",
+      "*.grok.mil?",
+    ]) {
+      assert.equal(excludesSharedPathPreviewOrigins(pattern), false, pattern);
+    }
+    assert.throws(() => configuredAuthHostPatterns("*"), /Invalid/);
+    assert.throws(() => configuredAuthHostPatterns("*:443"), /Invalid/);
+  });
+
   it("rejects lookalikes, parent domains, credentials, and ports", () => {
     for (const host of [
       "e2b.app",

@@ -148,6 +148,12 @@ export function configuredAuthHostPatterns(
  */
 export function excludesSharedPathPreviewOrigins(pattern: string): boolean {
   const hostname = normalizePreviewHostname(pattern.split(":", 1)[0] ?? "");
+  // Only the leading *.suffix form accepted by configuredAuthHostPatterns can
+  // be evaluated safely. Bare/embedded wildcards fail closed, including `*:443`.
+  if (/[*?]/.test(hostname) &&
+    !/^\*\.[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(hostname)) {
+    return false;
+  }
   return !SHARED_PATH_PREVIEW_HOSTS.some((host) =>
     hostname === host ||
     (hostname.startsWith("*.") && host.endsWith(hostname.slice(1)))
