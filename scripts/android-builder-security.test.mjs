@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -101,3 +102,48 @@ test("the Firestore runner creates its default cache as mode 0700", { skip }, (t
     "the download must stay inside the per-user cache",
   );
 });
+
+test(
+  "an external ANDROID_HOME cannot execute SDK tools outside the guarded cache",
+  { skip },
+  (t) => {
+    const directory = temporaryDirectory(t);
+    const home = join(directory, "home");
+    const externalSdk = join(directory, "external-sdk");
+    const bin = join(directory, "bin");
+    const work = join(home, ".cache", "dawam-android-builder");
+    const jdkBin = join(work, "jdk-17", "bin");
+    const gradleBin = join(work, "gradle-9.3.1", "bin");
+    const externalBin = join(externalSdk, "cmdline-tools", "latest", "bin");
+    for (const path of [home, bin, jdkBin, gradleBin, externalBin]) {
+      mkdirSync(path, { recursive: true });
+    }
+    const executable = (path, content) => {
+      writeFileSync(path, content);
+      chmodSync(path, 0o755);
+    };
+    for (const tool of ["java", "javac"]) {
+      executable(join(jdkBin, tool), "#!/bin/sh\nexit 0\n");
+    }
+    executable(join(gradleBin, "gradle"), "#!/bin/sh\nexit 0\n");
+    const marker = join(directory, "external-sdk-executed");
+    const curlLog = join(directory, "curl-args");
+    executable(
+      join(externalBin, "sdkmanager"),
+      '#!/bin/sh\nprintf executed > "$EXTERNAL_MARKER"\nexit 0\n',
+    );
+    executable(join(bin, "curl"), '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$CURL_LOG"\nexit 99\n');
+
+    const result = runBuilder("build-android-preview.sh", {
+      HOME: home,
+      ANDROID_HOME: externalSdk,
+      PATH: `${bin}:${process.env.PATH}`,
+      CURL_LOG: curlLog,
+      EXTERNAL_MARKER: marker,
+      RUN_FIRESTORE_TESTS: "false",
+    });
+    assert.equal(existsSync(marker), false, "the external sdkmanager was executed");
+    assert.equal(result.status, 99, result.stderr || result.stdout);
+    assert.match(readFileSync(curlLog, "utf8"), /commandlinetools-linux\.zip/);
+  },
+);

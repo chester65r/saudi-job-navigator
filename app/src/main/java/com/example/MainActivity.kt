@@ -151,7 +151,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this)
-        extractSharedText(intent)
+        if (savedInstanceState == null) {
+            extractSharedText(intent)
+        }
         enableEdgeToEdge()
 
         setContent {

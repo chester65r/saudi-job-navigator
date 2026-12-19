@@ -25,7 +25,9 @@ if [[ "${VERCEL_ENV:-}" == "production" || "${VERCEL_TARGET:-}" == "production" 
 fi
 
 WORK=${ANDROID_BUILD_WORK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/dawam-android-builder}
-SDK_ROOT=${ANDROID_HOME:-$WORK/android-sdk}
+# Never execute SDK tools from an external ANDROID_HOME: only this guarded,
+# current-user cache is trusted. The script exports it as ANDROID_HOME for Gradle.
+SDK_ROOT=$WORK/android-sdk
 JDK_HOME=$WORK/jdk-17
 GRADLE_HOME=$WORK/gradle-9.3.1
 (umask 077; mkdir -p "$WORK")

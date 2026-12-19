@@ -20,20 +20,23 @@ test("Firestore acceptance source keeps all seven scenarios on the explicit name
 
 test("shared Android text is consumed once and cleared during account changes", () => {
   const activity = source("app/src/main/java/com/example/MainActivity.kt");
+  assert.match(activity, /if \(savedInstanceState == null\) \{\s*extractSharedText\(intent\)\s*\}/);
   assert.match(activity, /intent\.action = null/);
   assert.match(activity, /intent\.removeExtra\(Intent\.EXTRA_SUBJECT\)/);
   assert.match(activity, /intent\.removeExtra\(Intent\.EXTRA_TEXT\)/);
   assert.match(activity, /if \(previous != user\?\.uid\)[\s\S]{0,500}?onConsumeSharedText\(\)/);
 });
 
-test("temporary Vite wrappers are detached and clean up their whole process group", () => {
-  for (const [path, pid] of [
-    ["scripts/check-auth-with-dev-server.mjs", "server.pid"],
-    ["scripts/e2e-dawam.mjs", "child.pid"],
+test("temporary Vite wrappers are detached and use shared process-group cleanup", () => {
+  for (const path of [
+    "scripts/check-auth-with-dev-server.mjs",
+    "scripts/e2e-dawam.mjs",
+    "scripts/check-postgres.mjs",
   ]) {
     const script = source(path);
     assert.match(script, /detached: process\.platform !== "win32"/, path);
-    assert.ok(script.includes(`process.kill(-${pid}, signal)`), path);
-    assert.match(script, /signalServer\([^\n]*"SIGKILL"\)/, path);
+    assert.match(script, /import \{ stopProcessGroup \} from "\.\/process-group\.mjs"/, path);
+    assert.match(script, /await stopProcessGroup\(/, path);
+    assert.doesNotMatch(script, /signalServer|stopServer|stopChild/, path);
   }
 });

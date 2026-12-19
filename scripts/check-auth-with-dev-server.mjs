@@ -9,6 +9,7 @@ import {
   compareAuthInvariant,
   probeDevAuthEnabled,
 } from "./check-auth-invariant.mjs";
+import { stopProcessGroup } from "./process-group.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const port = Number(process.env.AUTH_CHECK_PORT || 8080);
@@ -38,8 +39,6 @@ const server = spawn(
     detached: process.platform !== "win32",
   },
 );
-const serverExit = new Promise((resolve) => server.once("exit", resolve));
-
 let serverOutput = "";
 const appendServerOutput = (chunk) => {
   serverOutput = `${serverOutput}${chunk}`.slice(-20_000);
@@ -73,34 +72,6 @@ async function waitForServer(timeoutMs = 30_000) {
   );
 }
 
-function signalServer(signal) {
-  if (!server.pid) return;
-  try {
-    if (process.platform === "win32") {
-      server.kill(signal);
-    } else {
-      process.kill(-server.pid, signal);
-    }
-  } catch (error) {
-    if (error?.code !== "ESRCH") throw error;
-  }
-}
-
-async function stopServer() {
-  signalServer("SIGTERM");
-  let forceTimer;
-  await Promise.race([
-    serverExit,
-    new Promise((resolve) => {
-      forceTimer = setTimeout(resolve, 3_000);
-    }),
-  ]);
-  clearTimeout(forceTimer);
-  // The wrapper can exit before its child. Signal the whole group again so an
-  // orphaned Vite cannot retain the port after this script exits.
-  signalServer("SIGKILL");
-}
-
 try {
   await waitForServer();
   const result = compareAuthInvariant({
@@ -117,5 +88,5 @@ try {
   console.error(`[auth-invariant] ${error?.message || error}`);
   process.exitCode = 2;
 } finally {
-  await stopServer();
+  await stopProcessGroup(server);
 }

@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { stopProcessGroup } from "./process-group.mjs";
 
 const PORT = Number(process.env.E2E_PORT || 4173);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
@@ -25,33 +26,6 @@ async function waitForServer(url, child, logs, timeoutMs = 15_000) {
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
   throw new Error(`Preview server did not start within ${timeoutMs}ms:\n${logs()}`);
-}
-
-function signalServer(child, signal) {
-  if (!child.pid) return;
-  try {
-    if (process.platform === "win32") {
-      child.kill(signal);
-    } else {
-      process.kill(-child.pid, signal);
-    }
-  } catch (error) {
-    if (error?.code !== "ESRCH") throw error;
-  }
-}
-
-async function stopServer(child, exited) {
-  signalServer(child, "SIGTERM");
-  let forceTimer;
-  await Promise.race([
-    exited,
-    new Promise((resolve) => {
-      forceTimer = setTimeout(resolve, 3_000);
-    }),
-  ]);
-  clearTimeout(forceTimer);
-  // Also reach a grandchild if the wrapper exited without taking Vite down.
-  signalServer(child, "SIGKILL");
 }
 
 const serverEnv = { ...process.env, VITE_AUTH_ENABLED: "false" };
@@ -79,7 +53,6 @@ const server = spawn(
     detached: process.platform !== "win32",
   },
 );
-const serverExit = new Promise((resolve) => server.once("exit", resolve));
 const appendServerOutput = (chunk) => {
   serverOutput = `${serverOutput}${chunk}`.slice(-20_000);
 };
@@ -148,5 +121,5 @@ try {
   throw new Error(`${error.message}\nVite logs:\n${logs()}`);
 } finally {
   if (browser) await browser.close();
-  await stopServer(server, serverExit);
+  await stopProcessGroup(server);
 }

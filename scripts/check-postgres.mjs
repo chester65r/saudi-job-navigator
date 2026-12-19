@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import pg from "pg";
 import { serializeSignedCookie } from "better-call";
+import { stopProcessGroup } from "./process-group.mjs";
 import {
   createEphemeralCluster,
   pgHome,
@@ -144,20 +145,6 @@ async function availablePort() {
   const { port } = address;
   await new Promise((resolve) => server.close(resolve));
   return port;
-}
-
-async function stopChild(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  await new Promise((resolve) => {
-    const force = setTimeout(() => child.kill("SIGKILL"), 3_000);
-    const done = setTimeout(resolve, 5_000);
-    child.once("exit", () => {
-      clearTimeout(force);
-      clearTimeout(done);
-      resolve();
-    });
-    child.kill("SIGTERM");
-  });
 }
 
 async function waitForServer(origin, child, logs) {
@@ -328,6 +315,7 @@ async function checkAuthRuntime(databaseUrl, sqlPool) {
         GROK_PREVIEW_CLIENT_SECRET: "",
         AUTH_TRUST_PROXY_HEADERS: "false",
       },
+      detached: process.platform !== "win32",
     },
   );
   let output = "";
@@ -413,7 +401,7 @@ async function checkAuthRuntime(databaseUrl, sqlPool) {
   } catch (error) {
     throw new Error(`${error.message}\nVite logs:\n${logs()}`);
   } finally {
-    await stopChild(child);
+    await stopProcessGroup(child);
   }
 }
 
