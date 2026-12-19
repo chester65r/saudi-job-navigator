@@ -243,6 +243,7 @@ private fun AppContent(
             )
             WazifatiApp(
                 viewModel = viewModel,
+                currentUserId = uid,
                 pendingSharedText = pendingSharedText,
                 onConsumeSharedText = onConsumeSharedText
             )
@@ -253,6 +254,7 @@ private fun AppContent(
 @Composable
 private fun WazifatiApp(
     viewModel: MainViewModel,
+    currentUserId: String,
     pendingSharedText: StateFlow<String?>,
     onConsumeSharedText: () -> Unit
 ) {
@@ -513,7 +515,9 @@ private fun WazifatiApp(
                         }
 
                         composable(ROUTE_AI_SETTINGS) {
-                            val store = remember(context, uid) { FoundrySettingsStore(context, uid) }
+                            val store = remember(context, currentUserId) {
+                                FoundrySettingsStore(context, currentUserId)
+                            }
                             AiSettingsScreen(store = store)
                         }
 
