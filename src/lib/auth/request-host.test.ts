@@ -12,12 +12,18 @@ const SANDBOX_ID = "example";
 const SANDBOX_HOST = "8080-example.e2b.app";
 const hosts = [SANDBOX_HOST, "preview.grok.mil", "localhost:*", "127.0.0.1:*"];
 
-function request(host: string, options: { forwardedHost?: string; proto?: string; url?: string } = {}) {
+function request(host: string, options: {
+  forwardedHost?: string;
+  proto?: string;
+  url?: string;
+  origin?: string;
+} = {}) {
   return new Request(options.url ?? `http://127.0.0.1:8080/api/auth/get-session`, {
     headers: {
       host,
       ...(options.forwardedHost !== undefined ? { "x-forwarded-host": options.forwardedHost } : {}),
       ...(options.proto !== undefined ? { "x-forwarded-proto": options.proto } : {}),
+      ...(options.origin !== undefined ? { origin: options.origin } : {}),
     },
   });
 }
@@ -112,6 +118,58 @@ describe("auth request host guard", () => {
       const forwarded = request(host, { forwardedHost: host, proto: "https" });
       assert.equal(rejectInvalidAuthRequest(forwarded, [host], true, SANDBOX_ID)?.status, 403, host);
       assert.throws(() => assertAllowedAuthRequest(direct), AuthRequestOriginError);
+    }
+  });
+
+  it("denies shared path Origin headers despite a valid Host and covering wildcard", () => {
+    const allowedHosts = [
+      "jobs.example.com",
+      "*.grok.mil",
+      "*.genai.mil",
+      "*.grokgsac.com",
+    ];
+    for (const origin of [
+      "https://preview.grok.mil",
+      "https://preview.grok.genai.mil:443",
+      "https://PREVIEW.GROKGSAC.COM.",
+    ]) {
+      const req = request("jobs.example.com", {
+        url: "https://jobs.example.com/api/auth/get-session",
+        origin,
+      });
+      assert.equal(
+        allowedAuthRequestOrigin(req, allowedHosts, false, SANDBOX_ID),
+        null,
+        origin,
+      );
+    }
+
+    const sameOrigin = request("jobs.example.com", {
+      url: "https://jobs.example.com/api/auth/get-session",
+      origin: "https://jobs.example.com",
+    });
+    assert.equal(
+      allowedAuthRequestOrigin(sameOrigin, allowedHosts, false, SANDBOX_ID),
+      "https://jobs.example.com",
+    );
+  });
+
+  it("rejects malformed or non-HTTP Origin headers fail-closed", () => {
+    for (const origin of [
+      "null",
+      "https://user@jobs.example.com",
+      "javascript://jobs.example.com",
+      "https://jobs.example.com/path",
+    ]) {
+      const req = request("jobs.example.com", {
+        url: "https://jobs.example.com/api/auth/get-session",
+        origin,
+      });
+      assert.equal(
+        allowedAuthRequestOrigin(req, ["jobs.example.com"], false, SANDBOX_ID),
+        null,
+        origin,
+      );
     }
   });
 

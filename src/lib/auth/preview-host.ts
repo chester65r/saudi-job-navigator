@@ -140,6 +140,20 @@ export function configuredAuthHostPatterns(
   return [...new Set(configured)];
 }
 
+/**
+ * Reject a configured pattern when it covers a shared path-preview origin.
+ * Matching the suffix after removing `*.` is insufficient: `*.grok.mil` covers
+ * `preview.grok.mil`, while its parent `grok.mil` does not equal that host.
+ * Keep unrelated custom-domain wildcards intact for legitimate deployments.
+ */
+export function excludesSharedPathPreviewOrigins(pattern: string): boolean {
+  const hostname = normalizePreviewHostname(pattern.split(":", 1)[0] ?? "");
+  return !SHARED_PATH_PREVIEW_HOSTS.some((host) =>
+    hostname === host ||
+    (hostname.startsWith("*.") && host.endsWith(hostname.slice(1)))
+  );
+}
+
 /** Convert Better Auth host syntax to Vite's hostname allowlist syntax. */
 export function viteAuthHostPattern(pattern: string): string {
   if (pattern.startsWith("*.")) return `.${pattern.slice(2).split(":", 1)[0]}`;

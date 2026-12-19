@@ -14,7 +14,11 @@ test("auth dispatcher and Better Auth agree on canonical public hosts", async ()
   };
   setEnv("VITE_AUTH_ENABLED", "true");
   setEnv("E2B_SANDBOX_ID", "example");
-  setEnv("BETTER_AUTH_ALLOWED_HOSTS", "jobs.example.com:443");
+  setEnv(
+    "BETTER_AUTH_ALLOWED_HOSTS",
+    "jobs.example.com:443,*.example.org,*.grok.mil,preview.grok.genai.mil,*.genai.mil,*.grokgsac.com",
+  );
+  setEnv("BETTER_AUTH_TRUSTED_ORIGINS", undefined);
   setEnv("AUTH_TRUST_PROXY_HEADERS", "true");
   setEnv("BETTER_AUTH_URL", undefined);
   setEnv("DATABASE_URL", undefined);
@@ -30,7 +34,7 @@ test("auth dispatcher and Better Auth agree on canonical public hosts", async ()
     resolve: { alias: { "@": `${root}/src` }, tsconfigPaths: true },
     define: {
       __DAWAM_PUBLIC_AUTH_POLICY__: JSON.stringify({
-        allowedHosts: ["jobs.example.com", "localhost:*", "127.0.0.1:*", "[::1]:*"],
+        allowedHosts: ["jobs.example.com", "*.example.org", "localhost:*", "127.0.0.1:*", "[::1]:*"],
         sandboxHostname: "8080-example.e2b.app",
       }),
     },
@@ -89,6 +93,13 @@ test("auth dispatcher and Better Auth agree on canonical public hosts", async ()
     );
     assert.equal(mismatched.status, 403);
 
+    const sharedOrigin = await probe(
+      "jobs.example.com",
+      "https://jobs.example.com/api/auth/get-session",
+      { origin: "https://preview.grok.mil" },
+    );
+    assert.equal(sharedOrigin.status, 403);
+
     const { handleAuthPopupRequest } = await server.ssrLoadModule(
       "/src/lib/auth/popup.server.ts",
     );
@@ -141,6 +152,16 @@ test("auth dispatcher and Better Auth agree on canonical public hosts", async ()
     const { auth } = await server.ssrLoadModule("/src/lib/auth/server.ts");
     const { generateGenericState } = await import("better-auth");
     const authContext = await auth.$context;
+    for (const origin of [
+      "https://preview.grok.mil",
+      "https://preview.grok.genai.mil",
+      "https://preview.grokgsac.com",
+    ]) {
+      assert.equal(authContext.isTrustedOrigin(origin), false, origin);
+    }
+    assert.equal(authContext.isTrustedOrigin("https://jobs.example.com"), true);
+    assert.equal(authContext.isTrustedOrigin("https://app.example.org"), true);
+
     for (const mode of ["cookie", "database"]) {
       const emitted = [];
       const verificationWrites = [];

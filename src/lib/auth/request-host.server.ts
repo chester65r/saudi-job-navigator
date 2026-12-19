@@ -71,6 +71,30 @@ export function allowedAuthRequestOrigin(
   const requestURL = new URL(request.url);
   const requestProtocol = requestURL.protocol.slice(0, -1);
   if (!normalizeAuthHost(requestURL.host, requestProtocol)) return null;
+
+  // Better Auth validates Origin independently of Host. Do not let a wildcard
+  // trusted origin (or another configuration source) re-admit a shared preview
+  // origin after the destination Host has passed this guard.
+  const originHeader = request.headers.get("origin")?.trim();
+  if (originHeader) {
+    let origin: URL;
+    try {
+      origin = new URL(originHeader);
+    } catch {
+      return null;
+    }
+    const originProtocol = origin.protocol.slice(0, -1);
+    if (
+      (originProtocol !== "http" && originProtocol !== "https") ||
+      origin.username || origin.password || origin.pathname !== "/" ||
+      origin.search || origin.hash ||
+      !normalizeAuthHost(origin.host, originProtocol) ||
+      isSharedPathPreviewHostname(origin.hostname)
+    ) {
+      return null;
+    }
+  }
+
   const forwardedHost = request.headers.get("x-forwarded-host")?.trim();
   const forwardedProto = request.headers.get("x-forwarded-proto")?.trim();
   const hasForwardedHost = request.headers.has("x-forwarded-host");

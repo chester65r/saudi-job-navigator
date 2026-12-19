@@ -58,6 +58,30 @@ describe("resolveAuthConfiguration", () => {
   });
 });
 
+describe("createPublicAuthHostPolicy", () => {
+  it("removes shared-origin wildcards without dropping unrelated custom domains", () => {
+    const filtered = createPublicAuthHostPolicy({
+      allowedHosts: "jobs.example.com,*.example.org,*.grok.mil,preview.grok.genai.mil",
+      baseURL: "https://base.example.com",
+    });
+    assert.deepEqual(filtered.allowedHosts, [
+      "jobs.example.com",
+      "*.example.org",
+      "base.example.com",
+      "localhost:*",
+      "127.0.0.1:*",
+      "[::1]:*",
+    ]);
+  });
+
+  it("rejects an explicit shared path-preview base URL", () => {
+    assert.throws(
+      () => createPublicAuthHostPolicy({ baseURL: "https://preview.grok.mil" }),
+      /shared path-preview origin/,
+    );
+  });
+});
+
 describe("resolveBrowserAuthPolicy", () => {
   const policy = createPublicAuthHostPolicy({
     sandboxId: "example",

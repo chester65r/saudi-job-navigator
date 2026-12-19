@@ -55,7 +55,10 @@ import {
   PREVIEW_CLIENT_ID,
   PREVIEW_CLIENT_SECRET,
 } from "./preview";
-import { withBetterAuthHostVariants } from "./preview-host";
+import {
+  isSharedPathPreviewHostname,
+  withBetterAuthHostVariants,
+} from "./preview-host";
 
 // Kick (and share) PGLite bootstrap as soon as the auth server module loads.
 void ensureDbReady();
@@ -108,6 +111,9 @@ const configuredBaseURL = env("BETTER_AUTH_URL");
 const explicitBaseURL = configuredBaseURL
   ? normalizeAuthBaseURL(configuredBaseURL)
   : undefined;
+if (explicitBaseURL && isSharedPathPreviewHostname(new URL(explicitBaseURL).hostname)) {
+  throw new Error("BETTER_AUTH_URL cannot use a shared path-preview origin");
+}
 const configuredPrefix = env("BETTER_AUTH_BASE_PATH");
 export const AUTH_PATH_PREFIX = explicitBaseURL
   ? appPrefixFromAuthBaseURL(explicitBaseURL)

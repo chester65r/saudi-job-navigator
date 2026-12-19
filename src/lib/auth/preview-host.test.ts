@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   betterAuthPreviewHosts,
+  configuredAuthHostPatterns,
+  excludesSharedPathPreviewOrigins,
   isE2BPreviewHostname,
   isExpectedSandboxHostname,
   isLivePreviewHostname,
@@ -95,6 +97,27 @@ describe("preview host policy", () => {
     }
     assert.equal(isSharedPathPreviewHostname("app.grok-sandbox.com"), false);
     assert.equal(isSharedPathPreviewHostname("preview.grok.mil.evil.test"), false);
+  });
+
+  it("filters exact and wildcard patterns that cover shared path origins", () => {
+    const patterns = configuredAuthHostPatterns([
+      "jobs.example.com",
+      "*.example.org",
+      "grok.mil",
+      "*.grok.mil.evil.test",
+      "preview.grok.mil",
+      "preview.grok.genai.mil:443",
+      "*.grok.mil",
+      "*.genai.mil:443",
+      "*.grokgsac.com",
+      "*.mil",
+    ].join(","));
+    assert.deepEqual(patterns.filter(excludesSharedPathPreviewOrigins), [
+      "jobs.example.com",
+      "*.example.org",
+      "grok.mil",
+      "*.grok.mil.evil.test",
+    ]);
   });
 
   it("rejects lookalikes, parent domains, credentials, and ports", () => {

@@ -2,6 +2,7 @@ import { normalizeAuthBaseURL } from "./auth-url.ts";
 import { normalizePreviewHostname } from "../preview-path-prefix.ts";
 import {
   configuredAuthHostPatterns,
+  excludesSharedPathPreviewOrigins,
   isE2BPreviewHostname,
   isSharedPathPreviewHostname,
   sandboxPreviewHostname,
@@ -127,15 +128,15 @@ export function createPublicAuthHostPolicy(
 ): PublicAuthHostPolicy {
   const sandboxHostname = sandboxPreviewHostname(options.sandboxId);
   const configuredHosts = configuredAuthHostPatterns(options.allowedHosts ?? "").filter(
-    (pattern) => {
-      const hostname = pattern.replace(/^\*\./, "").split(":", 1)[0] ?? "";
-      return !isSharedPathPreviewHostname(hostname);
-    },
+    excludesSharedPathPreviewOrigins,
   );
 
   let baseHost: string | null = null;
   if (options.baseURL?.trim()) {
     const baseURL = new URL(normalizeAuthBaseURL(options.baseURL));
+    if (isSharedPathPreviewHostname(baseURL.hostname)) {
+      throw new Error("BETTER_AUTH_URL cannot use a shared path-preview origin");
+    }
     baseHost = normalizeAuthHost(baseURL.host, baseURL.protocol);
     if (!baseHost) throw new Error("BETTER_AUTH_URL has an invalid host");
   }
