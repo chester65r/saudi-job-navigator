@@ -86,6 +86,9 @@ async function destroyFirestore(db) {
 }
 
 async function withSecurityRulesDisabled(callback) {
+  // Modular Firestore passes a string mockUserToken through verbatim. Raw
+  // "owner" is the emulator's rules-bypass credential, matching the special
+  // value used by rules-unit-testing; object mock tokens are ordinary users.
   const adminDb = createFirestore("owner");
   try {
     await callback(adminDb);

@@ -27,18 +27,31 @@ async function waitForServer(url, child, logs, timeoutMs = 15_000) {
   throw new Error(`Preview server did not start within ${timeoutMs}ms:\n${logs()}`);
 }
 
-async function stopServer(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  await new Promise((resolve) => {
-    const force = setTimeout(() => child.kill("SIGKILL"), 3_000);
-    const done = setTimeout(resolve, 5_000);
-    child.once("exit", () => {
-      clearTimeout(force);
-      clearTimeout(done);
-      resolve();
-    });
-    child.kill("SIGTERM");
-  });
+function signalServer(child, signal) {
+  if (!child.pid) return;
+  try {
+    if (process.platform === "win32") {
+      child.kill(signal);
+    } else {
+      process.kill(-child.pid, signal);
+    }
+  } catch (error) {
+    if (error?.code !== "ESRCH") throw error;
+  }
+}
+
+async function stopServer(child, exited) {
+  signalServer(child, "SIGTERM");
+  let forceTimer;
+  await Promise.race([
+    exited,
+    new Promise((resolve) => {
+      forceTimer = setTimeout(resolve, 3_000);
+    }),
+  ]);
+  clearTimeout(forceTimer);
+  // Also reach a grandchild if the wrapper exited without taking Vite down.
+  signalServer(child, "SIGKILL");
 }
 
 const serverEnv = { ...process.env, VITE_AUTH_ENABLED: "false" };
@@ -63,8 +76,10 @@ const server = spawn(
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"],
     env: serverEnv,
+    detached: process.platform !== "win32",
   },
 );
+const serverExit = new Promise((resolve) => server.once("exit", resolve));
 const appendServerOutput = (chunk) => {
   serverOutput = `${serverOutput}${chunk}`.slice(-20_000);
 };
@@ -133,5 +148,5 @@ try {
   throw new Error(`${error.message}\nVite logs:\n${logs()}`);
 } finally {
   if (browser) await browser.close();
-  await stopServer(server);
+  await stopServer(server, serverExit);
 }

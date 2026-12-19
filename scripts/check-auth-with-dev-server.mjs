@@ -32,8 +32,13 @@ const server = spawn(
     "--strictPort",
     "--bypass-lock",
   ],
-  { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
+  {
+    cwd: root,
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: process.platform !== "win32",
+  },
 );
+const serverExit = new Promise((resolve) => server.once("exit", resolve));
 
 let serverOutput = "";
 const appendServerOutput = (chunk) => {
@@ -68,18 +73,32 @@ async function waitForServer(timeoutMs = 30_000) {
   );
 }
 
+function signalServer(signal) {
+  if (!server.pid) return;
+  try {
+    if (process.platform === "win32") {
+      server.kill(signal);
+    } else {
+      process.kill(-server.pid, signal);
+    }
+  } catch (error) {
+    if (error?.code !== "ESRCH") throw error;
+  }
+}
+
 async function stopServer() {
-  if (server.exitCode !== null || server.signalCode !== null) return;
-  await new Promise((resolve) => {
-    const force = setTimeout(() => server.kill("SIGKILL"), 3_000);
-    const done = setTimeout(resolve, 5_000);
-    server.once("exit", () => {
-      clearTimeout(force);
-      clearTimeout(done);
-      resolve();
-    });
-    server.kill("SIGTERM");
-  });
+  signalServer("SIGTERM");
+  let forceTimer;
+  await Promise.race([
+    serverExit,
+    new Promise((resolve) => {
+      forceTimer = setTimeout(resolve, 3_000);
+    }),
+  ]);
+  clearTimeout(forceTimer);
+  // The wrapper can exit before its child. Signal the whole group again so an
+  // orphaned Vite cannot retain the port after this script exits.
+  signalServer("SIGKILL");
 }
 
 try {

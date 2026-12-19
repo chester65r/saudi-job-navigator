@@ -178,6 +178,12 @@ class MainActivity : ComponentActivity() {
         if (!type.startsWith("text/")) return
         val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty().trim()
         val extraText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
+        // Share delivery is one-time. Otherwise Activity recreation can read the
+        // original extras again after a different account has signed in.
+        intent.action = null
+        intent.type = null
+        intent.removeExtra(Intent.EXTRA_SUBJECT)
+        intent.removeExtra(Intent.EXTRA_TEXT)
         val combined = listOf(subject, extraText).filter { it.isNotEmpty() }.joinToString("\n")
         if (combined.isNotEmpty()) {
             sharedJobText.value = combined.take(20_000)

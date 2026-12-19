@@ -89,6 +89,9 @@ test("external browser intents are package-pinned and carry no private copy acti
   ]) {
     assert.ok(!source.includes(forbidden), `ExternalActions.kt must not contain ${forbidden}`);
   }
-  const manifest = readFileSync(new URL("../app/src/main/AndroidManifest.xml", import.meta.url), "utf8");
+  const manifest = readFileSync(
+    new URL("../app/src/main/AndroidManifest.xml", import.meta.url),
+    "utf8",
+  );
   assert.ok(!manifest.includes("CopyCoverLetterReceiver"));
 });
