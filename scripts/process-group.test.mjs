@@ -1,10 +1,33 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { stopProcessGroup } from "./process-group.mjs";
 
 const skip = process.platform === "win32" ? "POSIX process-group behavior" : false;
+
+function processStatus(pid) {
+  let state = "unknown";
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      state = stat.slice(stat.lastIndexOf(")") + 2).split(" ", 1)[0];
+    } catch (error) {
+      if (error?.code === "ENOENT") return { live: false, state: "gone" };
+    }
+  }
+  // A container's PID 1 may not reap an orphaned zombie immediately. It no
+  // longer executes or holds a port, so it is not a surviving server process.
+  if (state === "Z") return { live: false, state };
+  try {
+    process.kill(pid, 0);
+    return { live: true, state };
+  } catch (error) {
+    if (error?.code !== "ESRCH") throw error;
+    return { live: false, state: "gone" };
+  }
+}
 
 test(
   "cleanup does not SIGKILL a group that exited during the grace period",
@@ -74,12 +97,10 @@ test(
       wrapperExit = resolve;
     });
     wrapper.once("exit", (code, signal) => wrapperExit({ code, signal }));
-    t.after(() => {
-      try {
-        process.kill(-wrapper.pid, "SIGKILL");
-      } catch (error) {
-        if (error?.code !== "ESRCH") throw error;
-      }
+    let groupMayRemain = true;
+    t.after(async () => {
+      if (!groupMayRemain) return;
+      await stopProcessGroup(wrapper, { graceMs: 50, pollMs: 5 });
     });
 
     const deadline = Date.now() + 3_000;
@@ -101,16 +122,16 @@ test(
     assert.deepEqual(await exited, { code: null, signal: "SIGTERM" });
 
     const exitDeadline = Date.now() + 2_000;
-    let grandchildExists = true;
-    while (grandchildExists && Date.now() < exitDeadline) {
-      try {
-        process.kill(grandchildPid, 0);
-        await delay(10);
-      } catch (error) {
-        if (error?.code !== "ESRCH") throw error;
-        grandchildExists = false;
-      }
+    let status = { live: true, state: "unknown" };
+    while (status.live && Date.now() < exitDeadline) {
+      status = processStatus(grandchildPid);
+      if (status.live) await delay(10);
     }
-    assert.equal(grandchildExists, false, "the stubborn grandchild survived group cleanup");
+    if (!status.live) groupMayRemain = false;
+    assert.equal(
+      status.live,
+      false,
+      `the stubborn grandchild survived group cleanup (last state: ${status.state})`,
+    );
   },
 );
