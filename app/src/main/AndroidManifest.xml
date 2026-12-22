@@ -16,7 +16,7 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Wazifati">
+        android:theme="@style/Theme.Dawam">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -33,9 +33,6 @@
             </intent-filter>
         </activity>
 
-        <receiver
-            android:name=".ui.CopyCoverLetterReceiver"
-            android:exported="false" />
     </application>
 
 </manifest>

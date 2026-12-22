@@ -1,5 +1,7 @@
 import { useMemo } from "react";
-import { authClient, authEnabled } from "./client";
+import { authClient, browserAuthPolicy } from "./client";
+import { useAuthStatusState } from "./auth-status-context";
+import { resolveUserForAuthStatus } from "./sign-in-gate";
 
 /** Normalized user shape used across the app, auth on or off. */
 export type AppUser = {
@@ -12,11 +14,11 @@ export type AppUser = {
 };
 
 /**
- * Stable fallback user, used ONLY when auth is disabled
- * (`VITE_AUTH_ENABLED=false`, the shipped default). With auth on, the sandbox
- * live preview does real sign-in via the baked preview client. Its id is
- * `"dev-user"` — the SAME id `verify.server.ts` returns server-side — so per-user
- * rows written in that mode belong to one consistent owner.
+ * Stable fallback user, used ONLY when auth is explicitly disabled and the
+ * current origin is eligible for the local fallback. Shared path origins never
+ * receive this identity. Its id is `"dev-user"` — the SAME id `verify.server.ts`
+ * returns for a validated server request — so per-user rows written in that mode
+ * belong to one consistent owner.
  */
 export const DEV_USER: AppUser = {
   id: "dev-user",
@@ -34,16 +36,10 @@ export type CurrentUserState = {
   isPending: boolean;
 };
 
-const DEV_STATE: CurrentUserState = { user: DEV_USER, isPending: false };
-
 /**
- * Current user + loading state. Same behavior in live preview and when deployed:
- *   - Auth enabled -> the real signed-in user; `user` is `null` while
- *                            the session resolves (`isPending: true`) and when
- *                            signed out (`isPending: false`). Session comes from
- *                            Better Auth `useSession()` → `/api/auth/get-session`
- *                            (cookie when deployed; bearer in live preview).
- *   - Auth disabled (`VITE_AUTH_ENABLED=false`) -> `DEV_USER`, never pending.
+ * Current user + loading state. SSR and the first hydration render are pending.
+ * A real session is returned only after public status resolves; DEV_USER additionally
+ * requires matching auth-off flags and explicit server fallback approval.
  *
  * Protect a route by waiting out `isPending` before acting on `user` —
  * redirecting on `user: null` alone bounces signed-in visitors to sign-in on
@@ -53,14 +49,20 @@ const DEV_STATE: CurrentUserState = { user: DEV_USER, isPending: false };
  *   const { user, isPending } = useCurrentUserState();
  *   if (isPending) return null;              // still resolving — don't redirect yet
  *   if (!user) return <RedirectToSignIn />;  // definitely signed out
- *
- * `authEnabled` is a module-level constant fixed at load, so the guarded hook
- * call keeps a stable hook order across every render of a given component.
  */
 export function useCurrentUserState(): CurrentUserState {
-  if (!authEnabled) return DEV_STATE;
-  // eslint-disable-next-line react-hooks/rules-of-hooks -- authEnabled is constant for the app's lifetime
-  return useSessionUserState();
+  // Always call the session hook so SSR, hydration, and policy changes preserve
+  // hook order. Its request hook independently blocks ineligible browser origins.
+  const sessionState = useSessionUserState();
+  const { loading, status, error } = useAuthStatusState();
+  return resolveUserForAuthStatus({
+    statusLoading: loading,
+    statusError: error,
+    status,
+    browserPolicy: browserAuthPolicy,
+    sessionState,
+    devUser: DEV_USER,
+  });
 }
 
 function useSessionUserState(): CurrentUserState {

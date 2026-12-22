@@ -1,4 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
+import { authMiddleware } from "./auth/middleware.ts";
+import { readJsonLimited } from "./json-http.ts";
+import { isAllowedJobBoardUrl, safeExternalUrl } from "./url-utils.ts";
 
 export type AssistPack = {
   letter: string;
@@ -11,53 +14,70 @@ function clip(value: unknown, max: number) {
 }
 
 async function callAssistLlm(prompt: string, maxTokens: number): Promise<string | null> {
+  async function requestJson(
+    url: string,
+    headers: Record<string, string>,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20_000);
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json", ...headers },
+        body: JSON.stringify(body),
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      const data = await readJsonLimited(response);
+      return data && typeof data === "object" && !Array.isArray(data)
+        ? data as Record<string, unknown>
+        : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   if (geminiKey) {
-    try {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { responseMimeType: "application/json", maxOutputTokens: maxTokens },
-          }),
-        },
-      );
-      if (response.ok) {
-        const body = (await response.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const text = body.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-        if (text) return text;
-      }
-    } catch {
-      // Fall through to xAI
-    }
+    const body = await requestJson(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      { "x-goog-api-key": geminiKey },
+      {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: "application/json", maxOutputTokens: maxTokens },
+      },
+    );
+    const candidates = body?.candidates;
+    const text = Array.isArray(candidates)
+      ? (candidates[0] as { content?: { parts?: Array<{ text?: string }> } } | undefined)?.content?.parts?.[0]?.text
+      : undefined;
+    if (typeof text === "string" && text) return text;
   }
 
   const apiKey = process.env.XAI_API_KEY?.trim();
   if (!apiKey) return null;
-
-  const response = await fetch("https://api.x.ai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
+  const payload = await requestJson(
+    "https://api.x.ai/v1/chat/completions",
+    { Authorization: `Bearer ${apiKey}` },
+    {
       model: "grok-4.5",
       max_tokens: maxTokens,
       messages: [{ role: "user", content: prompt }],
-    }),
-  });
-  if (!response.ok) return null;
-  const payload = (await response.json()) as { choices?: { message?: { content?: string } }[] };
-  return payload.choices?.[0]?.message?.content ?? null;
+    },
+  );
+  const choices = payload?.choices;
+  const content = Array.isArray(choices)
+    ? (choices[0] as { message?: { content?: string } } | undefined)?.message?.content
+    : undefined;
+  return typeof content === "string" ? content : null;
 }
 
 export const prepareApplication = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(
     (input: {
       role?: string;
@@ -76,10 +96,14 @@ export const prepareApplication = createServerFn({ method: "POST" })
       })),
     }),
   )
-  .handler(async ({ data }): Promise<{ ok: true; pack: AssistPack } | { ok: false; error: string }> => {
+  .handler(async ({ context, data }): Promise<{ ok: true; pack: AssistPack } | { ok: false; error: string }> => {
     if (!data.role) return { ok: false, error: "Add a role first" };
     if (!process.env.GEMINI_API_KEY?.trim() && !process.env.XAI_API_KEY?.trim()) {
       return { ok: false, error: "Assist is unavailable" };
+    }
+    const { allowServiceRequest } = await import("./service-rate-limit");
+    if (!(await allowServiceRequest(context.userId, "assist", 20))) {
+      return { ok: false, error: "Assist limit reached; try again later" };
     }
 
     const known = data.known
@@ -105,22 +129,30 @@ Never invent numbers, employers, or years.`;
     const match = text.match(/\{[\s\S]*\}/);
     if (!match) return { ok: false, error: "No draft came back" };
 
-    let parsed: Partial<AssistPack> = {};
+    let parsed: Partial<AssistPack>;
     try {
-      parsed = JSON.parse(match[0]) as Partial<AssistPack>;
+      const value = JSON.parse(match[0]) as unknown;
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        return { ok: false, error: "No draft came back" };
+      }
+      parsed = value as Partial<AssistPack>;
     } catch {
       return { ok: false, error: "No draft came back" };
     }
 
+    const letter = clip(parsed.letter, 1200);
+    if (!letter) return { ok: false, error: "No draft came back" };
+    const rawAnswers = Array.isArray(parsed.answers) ? parsed.answers : [];
+    const rawAsk = Array.isArray(parsed.ask) ? parsed.ask : [];
     return {
       ok: true,
       pack: {
-        letter: clip(parsed.letter, 1200),
-        answers: (parsed.answers ?? [])
+        letter,
+        answers: rawAnswers
           .slice(0, 4)
           .map((item) => ({ question: clip(item?.question, 180), answer: clip(item?.answer, 400) }))
           .filter((item) => item.question && item.answer),
-        ask: (parsed.ask ?? []).map((item) => clip(item, 180)).filter(Boolean).slice(0, 2),
+        ask: rawAsk.map((item) => clip(item, 180)).filter(Boolean).slice(0, 2),
       },
     };
   });
@@ -128,6 +160,7 @@ Never invent numbers, employers, or years.`;
 export type QueuePack = { url: string; letter: string; answers: { question: string; answer: string }[] };
 
 export const prepareQueue = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(
     (input: {
       name?: string;
@@ -146,15 +179,19 @@ export const prepareQueue = createServerFn({ method: "POST" })
         .map((job) => ({
           title: clip(job?.title, 120),
           company: clip(job?.company, 80),
-          url: clip(job?.url, 300),
+          url: safeExternalUrl(clip(job?.url, 2_048)),
         }))
-        .filter((job) => job.title && job.url.startsWith("https://")),
+        .filter((job) => job.title && job.url && isAllowedJobBoardUrl(job.url)),
     }),
   )
-  .handler(async ({ data }): Promise<{ ok: true; packs: QueuePack[]; ask: string[] } | { ok: false; error: string }> => {
+  .handler(async ({ context, data }): Promise<{ ok: true; packs: QueuePack[]; ask: string[] } | { ok: false; error: string }> => {
     if (!data.jobs.length) return { ok: false, error: "Update ads first" };
     if (!process.env.GEMINI_API_KEY?.trim() && !process.env.XAI_API_KEY?.trim()) {
       return { ok: false, error: "Assist is unavailable" };
+    }
+    const { allowServiceRequest } = await import("./service-rate-limit");
+    if (!(await allowServiceRequest(context.userId, "assist", 20))) {
+      return { ok: false, error: "Assist limit reached; try again later" };
     }
     const known = data.known
       .filter((item) => item.question && item.answer)
@@ -177,28 +214,34 @@ Never invent numbers, employers, or years.`;
     if (!text) return { ok: false, error: "Could not prepare these applications" };
     const match = text.match(/\{[\s\S]*\}/);
     if (!match) return { ok: false, error: "No draft came back" };
-    let parsed: { packs?: QueuePack[]; ask?: string[] } = {};
+    let parsed: { packs?: QueuePack[]; ask?: string[] };
     try {
-      parsed = JSON.parse(match[0]) as { packs?: QueuePack[]; ask?: string[] };
+      const value = JSON.parse(match[0]) as unknown;
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        return { ok: false, error: "No draft came back" };
+      }
+      parsed = value as { packs?: QueuePack[]; ask?: string[] };
     } catch {
       return { ok: false, error: "No draft came back" };
     }
     const allowed = new Set(data.jobs.map((job) => job.url));
-    const packs = (parsed.packs ?? [])
+    const rawPacks = Array.isArray(parsed.packs) ? parsed.packs : [];
+    const packs = rawPacks
       .map((pack) => ({
-        url: clip(pack?.url, 300),
+        url: safeExternalUrl(clip(pack?.url, 2_048)),
         letter: clip(pack?.letter, 1200),
-        answers: (pack?.answers ?? [])
+        answers: (Array.isArray(pack?.answers) ? pack.answers : [])
           .slice(0, 3)
           .map((item) => ({ question: clip(item?.question, 180), answer: clip(item?.answer, 400) }))
           .filter((item) => item.question && item.answer),
       }))
       .filter((pack) => allowed.has(pack.url) && pack.letter);
     if (!packs.length) return { ok: false, error: "No draft came back" };
+    const rawAsk = Array.isArray(parsed.ask) ? parsed.ask : [];
     return {
       ok: true,
       packs,
-      ask: (parsed.ask ?? []).map((item) => clip(item, 180)).filter(Boolean).slice(0, 2),
+      ask: rawAsk.map((item) => clip(item, 180)).filter(Boolean).slice(0, 2),
     };
   });
 

@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { afterEach, beforeEach, describe, it as nodeIt, mock } from "node:test";
 import assert from "node:assert/strict";
+import { runInRequestScope } from "../../testing/request-scope.ts";
 import {
   callTool,
   failureMemoSize,
@@ -10,6 +11,14 @@ import type { ToolArgs } from "./types.ts";
 import { isLoginRequired, redirectToLoginIfRequired } from "./login.ts";
 import { classifyCallToolError } from "./errors.ts";
 import type { CallToolResult } from "./types.ts";
+
+/** Run the existing helper tests with the request context production has. */
+function it(
+  name: string,
+  body: (request: Request) => void | Promise<void>,
+): void {
+  nodeIt(name, () => runInRequestScope(body));
+}
 
 type WindowStub = {
   location: { assign: (url: string) => void; href: string };
@@ -52,6 +61,39 @@ async function withStubbedGate(
     delete process.env.GROK_CONNECTORS_URL;
   }
 }
+
+describe("callTool request isolation", () => {
+  const options = {
+    connectorType: ConnectorType.GoogleDrive,
+    token: fakeJwt({ sub: "request-isolation-user" }),
+  };
+
+  nodeIt("fails closed without request context and never calls the gate", async () => {
+    await withStubbedGate(200, { ok: true, data: { secret: true } }, async (calls) => {
+      const result = await callTool("google_drive_search", {}, options);
+      assert.equal(result.ok, false);
+      assert.match(result.errorMessage ?? "", /request context is required/);
+      assert.equal(calls(), 0);
+    });
+  });
+
+  nodeIt("blocks scripted cross-site calls before connector access", async () => {
+    await runInRequestScope(async () => {
+      await withStubbedGate(200, { ok: true, data: { secret: true } }, async (calls) => {
+        const result = await callTool("google_drive_search", {}, options);
+        assert.equal(result.ok, false);
+        assert.match(result.errorMessage ?? "", /cross-site request blocked/);
+        assert.equal(calls(), 0);
+      });
+    }, {
+      headers: {
+        "sec-fetch-site": "cross-site",
+        "sec-fetch-mode": "cors",
+        "sec-fetch-dest": "empty",
+      },
+    });
+  });
+});
 
 describe("callTool failure memo", () => {
   it("replays an identical failure within the memo window without refetching", async () => {
@@ -147,6 +189,48 @@ describe("callTool failure memo", () => {
       });
     } finally {
       delete process.env.GROK_PROJECT_ID;
+    }
+  });
+});
+
+describe("callTool response safety", () => {
+  const options = {
+    connectorType: ConnectorType.GoogleDrive,
+    token: fakeJwt({ sub: "response-safety-user" }),
+  };
+
+  it("accepts only an explicit successful JSON result", async () => {
+    await withStubbedGate(200, { ok: true, data: { id: "doc-1" } }, async () => {
+      const result = await callTool("google_drive_search", { q: "explicit-success" }, options);
+      assert.deepEqual(result, { ok: true, data: { id: "doc-1" } });
+    });
+    await withStubbedGate(200, { data: { id: "missing-ok" } }, async () => {
+      const result = await callTool("google_drive_search", { q: "missing-ok" }, options);
+      assert.equal(result.ok, false);
+      assert.match(result.errorMessage ?? "", /Invalid connector response/);
+    });
+  });
+
+  it("does not treat redirects as successful tool calls", async () => {
+    await withStubbedGate(302, { ok: true, data: null }, async () => {
+      const result = await callTool("google_drive_search", { q: "redirect" }, options);
+      assert.equal(result.ok, false);
+      assert.match(result.errorMessage ?? "", /Unexpected connector HTTP status 302/);
+    });
+  });
+
+  it("rejects oversized gate responses", async () => {
+    process.env.GROK_CONNECTORS_URL = "https://connectors.invalid.example";
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response("x".repeat(1_000_001), { status: 200 })) as typeof fetch;
+    try {
+      const result = await callTool("google_drive_search", { q: "oversized" }, options);
+      assert.equal(result.ok, false);
+      assert.match(result.errorMessage ?? "", /response too large/);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.GROK_CONNECTORS_URL;
     }
   });
 });

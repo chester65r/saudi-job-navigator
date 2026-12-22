@@ -9,72 +9,74 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
-private val LightColorScheme = lightColorScheme(
-    primary = PrimaryEmerald,
-    onPrimary = OnPrimaryCream,
-    primaryContainer = SecondarySage,
-    onPrimaryContainer = OnSecondaryForest,
-    secondary = SecondarySage,
-    onSecondary = OnSecondaryForest,
-    secondaryContainer = MutedSand,
-    onSecondaryContainer = ForegroundForest,
-    tertiary = AccentGold,
-    onTertiary = OnAccentBronze,
-    tertiaryContainer = AccentGold,
-    onTertiaryContainer = OnAccentBronze,
-    background = BackgroundCream,
-    onBackground = ForegroundForest,
-    surface = CardWhite,
-    onSurface = ForegroundForest,
-    surfaceVariant = MutedSand,
-    onSurfaceVariant = MutedSlate,
-    outline = BorderWarm,
-    outlineVariant = BorderWarm,
-    error = DestructiveRed,
-    onError = CardWhite
+internal val DawamLightColorScheme = lightColorScheme(
+    primary = DawamLightPrimary,
+    onPrimary = DawamLightOnPrimary,
+    primaryContainer = DawamLightSurfaceVariant,
+    onPrimaryContainer = DawamLightForeground,
+    secondary = DawamLightSurfaceVariant,
+    onSecondary = DawamLightForeground,
+    secondaryContainer = DawamLightSurfaceVariant,
+    onSecondaryContainer = DawamLightForeground,
+    tertiary = DawamLightAccent,
+    onTertiary = DawamLightOnAccent,
+    tertiaryContainer = DawamLightAccent,
+    onTertiaryContainer = DawamLightOnAccent,
+    background = DawamLightBackground,
+    onBackground = DawamLightForeground,
+    surface = DawamLightSurface,
+    onSurface = DawamLightForeground,
+    surfaceVariant = DawamLightSurfaceVariant,
+    onSurfaceVariant = DawamLightMuted,
+    outline = DawamLightBorder,
+    outlineVariant = DawamLightBorder,
+    error = DawamLightError,
+    onError = DawamLightOnError
 )
 
-private val DarkColorScheme = darkColorScheme(
-    primary = DarkPrimary,
-    onPrimary = DarkOnPrimary,
-    primaryContainer = DarkSurfaceVariant,
-    onPrimaryContainer = DarkForeground,
-    secondary = DarkSurfaceVariant,
-    onSecondary = DarkForeground,
-    secondaryContainer = DarkSurface,
-    onSecondaryContainer = DarkMutedText,
-    tertiary = AccentGold,
-    onTertiary = OnAccentBronze,
-    background = DarkBackground,
-    onBackground = DarkForeground,
-    surface = DarkSurface,
-    onSurface = DarkForeground,
-    surfaceVariant = DarkSurfaceVariant,
-    onSurfaceVariant = DarkMutedText,
-    outline = DarkBorder,
-    outlineVariant = DarkBorder,
-    error = DestructiveRed,
-    onError = CardWhite
+internal val DawamDarkColorScheme = darkColorScheme(
+    primary = DawamDarkPrimary,
+    onPrimary = DawamDarkOnPrimary,
+    primaryContainer = DawamDarkSurfaceVariant,
+    onPrimaryContainer = DawamDarkForeground,
+    secondary = DawamDarkSurfaceVariant,
+    onSecondary = DawamDarkForeground,
+    secondaryContainer = DawamDarkSurfaceVariant,
+    onSecondaryContainer = DawamDarkForeground,
+    tertiary = DawamDarkAccent,
+    onTertiary = DawamDarkOnAccent,
+    tertiaryContainer = DawamDarkAccent,
+    onTertiaryContainer = DawamDarkOnAccent,
+    background = DawamDarkBackground,
+    onBackground = DawamDarkForeground,
+    surface = DawamDarkSurface,
+    onSurface = DawamDarkForeground,
+    surfaceVariant = DawamDarkSurfaceVariant,
+    onSurfaceVariant = DawamDarkMuted,
+    outline = DawamDarkBorder,
+    outlineVariant = DawamDarkBorder,
+    error = DawamDarkError,
+    onError = DawamDarkOnError
 )
 
-private val AppShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(24.dp)
+// Dawam uses square cards and controls. Individual avatar/status indicators can
+// still opt into a circular shape where the web interface does so.
+internal val DawamShapes = Shapes(
+    small = RoundedCornerShape(0.dp),
+    medium = RoundedCornerShape(0.dp),
+    large = RoundedCornerShape(0.dp),
+    extraLarge = RoundedCornerShape(0.dp)
 )
 
 @Composable
-fun WazifatiTheme(
+fun DawamTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
-
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = if (darkTheme) DawamDarkColorScheme else DawamLightColorScheme,
         typography = AppTypography,
-        shapes = AppShapes,
+        shapes = DawamShapes,
         content = content
     )
 }

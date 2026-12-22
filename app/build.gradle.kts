@@ -16,6 +16,25 @@ val releaseSigningReady = listOf(
     releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword
 ).all { !it.isNullOrBlank() }
 
+// Optional stable signing for remote preview builds. The preview script can
+// decode PREVIEW_KEYSTORE_B64 into these values without logging the key material.
+val previewStoreFile = providers.gradleProperty("PREVIEW_STORE_FILE")
+    .orElse(providers.environmentVariable("PREVIEW_STORE_FILE")).orNull
+val previewStorePassword = providers.gradleProperty("PREVIEW_STORE_PASSWORD")
+    .orElse(providers.environmentVariable("PREVIEW_STORE_PASSWORD")).orNull
+val previewKeyAlias = providers.gradleProperty("PREVIEW_KEY_ALIAS")
+    .orElse(providers.environmentVariable("PREVIEW_KEY_ALIAS")).orNull
+val previewKeyPassword = providers.gradleProperty("PREVIEW_KEY_PASSWORD")
+    .orElse(providers.environmentVariable("PREVIEW_KEY_PASSWORD")).orNull
+val previewSigningValues = listOf(
+    previewStoreFile, previewStorePassword, previewKeyAlias, previewKeyPassword
+)
+val previewSigningRequested = previewSigningValues.any { !it.isNullOrBlank() }
+val previewSigningReady = previewSigningValues.all { !it.isNullOrBlank() }
+require(!previewSigningRequested || previewSigningReady) {
+    "PREVIEW_STORE_FILE, PREVIEW_STORE_PASSWORD, PREVIEW_KEY_ALIAS, and PREVIEW_KEY_PASSWORD must be supplied together."
+}
+
 android {
     namespace = "com.example"
     compileSdk = 36
@@ -24,11 +43,20 @@ android {
         applicationId = "com.aistudio.saudijobnav.qxkmtp"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     signingConfigs {
+        if (previewSigningReady) {
+            create("preview") {
+                storeFile = file(checkNotNull(previewStoreFile))
+                storeType = "PKCS12"
+                storePassword = checkNotNull(previewStorePassword)
+                keyAlias = checkNotNull(previewKeyAlias)
+                keyPassword = checkNotNull(previewKeyPassword)
+            }
+        }
         if (releaseSigningReady) {
             create("release") {
                 storeFile = file(checkNotNull(releaseStoreFile))
@@ -41,7 +69,11 @@ android {
 
     buildTypes {
         debug {
-            // Use Gradle's standard local debug keystore; never depend on a committed key.
+            // Local builds keep Gradle's standard debug keystore. Remote preview
+            // builds can opt into a stable, privately supplied preview key.
+            if (previewSigningReady) {
+                signingConfig = signingConfigs.getByName("preview")
+            }
         }
         release {
             isMinifyEnabled = false

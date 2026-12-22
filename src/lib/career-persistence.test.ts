@@ -61,6 +61,12 @@ describe("career-persistence", () => {
     });
     assert.equal(calls.length, 1);
     assert.match(calls[0].text, /INSERT INTO career_evaluations/);
+    assert.match(
+      calls[0].text,
+      /WHERE id = \$3 AND user_id = \$2/,
+      "application ownership must be checked atomically with insertion",
+    );
+    assert.match(calls[0].text, /WHERE \$3::text IS NULL OR EXISTS/);
     assert.equal(calls[0].params[6], "eligible");
     assert.equal(calls[0].params[7], '["Saudi location verified"]');
   });

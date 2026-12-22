@@ -922,9 +922,7 @@ fun BatchApplyQueueSheet(
                                     )
                                     ExternalActions.openInAppBrowser(
                                         context = context,
-                                        url = app.url,
-                                        coverLetterToAttach = letterText,
-                                        userProfile = userProfile
+                                        url = app.url
                                     )
                                 },
                                 modifier = Modifier

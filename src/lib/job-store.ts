@@ -1,6 +1,11 @@
 import { create } from "zustand";
 import type { AppStatus, LetterLang } from "@/lib/catalog";
 import type { LiveJob } from "@/lib/live-jobs";
+import { isAllowedJobBoardUrl, safeExternalUrl } from "./url-utils.ts";
+
+function clean(value: unknown, max: number): string {
+  return String(value ?? "").trim().slice(0, max);
+}
 
 export type ApplySteps = {
   read: boolean;
@@ -44,7 +49,6 @@ export type PortalAccount = {
   displayName: string;
   profileUrl: string;
   email: string;
-  linked: boolean;
 };
 
 export const emptySteps = (): ApplySteps => ({
@@ -56,9 +60,9 @@ export const emptySteps = (): ApplySteps => ({
 });
 
 export const emptyPortals = (): Record<PortalId, PortalAccount> => ({
-  indeed: { displayName: "", profileUrl: "", email: "", linked: false },
-  linkedin: { displayName: "", profileUrl: "", email: "", linked: false },
-  bayt: { displayName: "", profileUrl: "", email: "", linked: false },
+  indeed: { displayName: "", profileUrl: "", email: "" },
+  linkedin: { displayName: "", profileUrl: "", email: "" },
+  bayt: { displayName: "", profileUrl: "", email: "" },
 });
 
 export type LearnedAnswer = { question: string; answer: string };
@@ -79,34 +83,42 @@ type Persisted = {
   learned: LearnedAnswer[];
 };
 
-const KEY = "dawam.v1";
+const KEY_PREFIX = "dawam.v1";
+const LEGACY_KEYS = [KEY_PREFIX, "wazeefi.v2", "wazeefi.v1"] as const;
+const DEV_USER_ID = "dev-user";
+
+/** Local data is namespaced by the verified account, never shared between users. */
+export function jobStoreKeyForUser(userId: string): string {
+  return `${KEY_PREFIX}.u.${encodeURIComponent(userId)}`;
+}
 
 export const defaultProfile: Profile = {
-  name: "Ahmed Hussein",
+  name: "",
   phone: "",
   email: "",
   linkedin: "",
   city: "Jeddah",
-  cvSummary:
-    "Key Account Manager in Jeddah with 7+ years in B2B sales across Saudi Arabia and Egypt. Delivered 110–125% of monthly revenue targets, onboarded 55+ restaurant branches at noon Food, and ranked in the top 5% of stc sales in 2023.",
+  cvSummary: "",
   dailyGoalTarget: 5,
   recommendationLang: "bilingual",
   customRoles: [],
 };
 
-const defaults: Persisted = {
-  profile: defaultProfile,
-  applications: [],
-  selectedRoles: ["Sales Specialist", "Business Development Executive", "Key Account Manager"],
-  selectedSourceIds: ["indeed", "linkedin", "bayt"],
-  cityId: "Jeddah",
-  searchRole: "Key Account Manager",
-  theme: "dark",
-  portals: emptyPortals(),
-  liveJobs: [],
-  liveJobsAt: 0,
-  learned: [],
-};
+function defaultPersisted(): Persisted {
+  return {
+    profile: { ...defaultProfile, customRoles: [] },
+    applications: [],
+    selectedRoles: ["Sales Specialist", "Business Development Executive", "Key Account Manager"],
+    selectedSourceIds: ["indeed", "linkedin", "bayt"],
+    cityId: "Jeddah",
+    searchRole: "Key Account Manager",
+    theme: "dark",
+    portals: emptyPortals(),
+    liveJobs: [],
+    liveJobsAt: 0,
+    learned: [],
+  };
+}
 
 type Draft = {
   role: string;
@@ -122,8 +134,9 @@ type Draft = {
 };
 
 type State = Persisted & {
+  activeUserId: string | null;
   hydrated: boolean;
-  hydrate: () => void;
+  hydrate: (userId: string) => void;
   setTheme: (theme: ThemeMode) => void;
   setCity: (cityId: string) => void;
   toggleRole: (role: string) => void;
@@ -135,12 +148,13 @@ type State = Persisted & {
   setSearchRole: (role: string) => void;
   setLiveJobs: (jobs: LiveJob[]) => void;
   rememberAnswer: (question: string, answer: string) => void;
-  addApplication: (draft: Draft) => "added" | "duplicate";
+  addApplication: (draft: Draft) => "added" | "duplicate" | "invalid";
   updateApplication: (id: string, patch: Partial<Omit<JobApplication, "id" | "createdAt">>) => void;
   removeApplication: (id: string) => void;
   mergeRemoteApplications: (
     remote: Array<{
       id: string;
+      user_id?: string | null;
       company: string;
       role: string;
       url: string;
@@ -149,6 +163,7 @@ type State = Persisted & {
       created_at?: string;
       updated_at?: string;
     }>,
+    expectedUserId: string,
   ) => void;
 };
 
@@ -169,15 +184,48 @@ function snapshot(state: State): Persisted {
 }
 
 function save(state: State) {
-  if (!state.hydrated || typeof window === "undefined") return;
-  localStorage.setItem(KEY, JSON.stringify(snapshot(state)));
+  if (
+    !state.hydrated ||
+    !state.activeUserId ||
+    typeof window === "undefined"
+  ) {
+    return;
+  }
+  try {
+    localStorage.setItem(
+      jobStoreKeyForUser(state.activeUserId),
+      JSON.stringify(snapshot(state)),
+    );
+  } catch {
+    // Storage can be unavailable or full; keep the in-memory workflow usable.
+  }
 }
 
 function normalizeApp(app: JobApplication): JobApplication {
+  const rawUrl = clean(app.url, 1000);
+  const status = ["opened", "applied", "contacted", "interview", "offer", "rejected"].includes(
+    app.status,
+  )
+    ? app.status
+    : "opened";
+  const steps = emptySteps();
+  for (const key of Object.keys(steps) as (keyof ApplySteps)[]) {
+    steps[key] = app.steps?.[key] === true;
+  }
   return {
-    ...app,
-    posted: app.posted ?? "",
-    steps: { ...emptySteps(), ...app.steps },
+    id: clean(app.id, 128) || crypto.randomUUID(),
+    role: clean(app.role, 120),
+    source: clean(app.source, 80) || "Manual",
+    company: clean(app.company, 120),
+    url: rawUrl ? safeExternalUrl(rawUrl) : "",
+    email: clean(app.email, 200),
+    phone: clean(app.phone, 60),
+    status,
+    notes: clean(app.notes, 1000),
+    posted: clean(app.posted, 80),
+    steps,
+    createdAt: Number.isFinite(app.createdAt) ? Number(app.createdAt) : Date.now(),
+    updatedAt: Number.isFinite(app.updatedAt) ? Number(app.updatedAt) : Date.now(),
   };
 }
 
@@ -193,50 +241,128 @@ function readKey(key: string): Partial<Persisted> | null {
 }
 
 export const useJobStore = create<State>((set, get) => ({
-  ...defaults,
+  ...defaultPersisted(),
+  activeUserId: null,
   hydrated: false,
-  hydrate: () => {
-    const stored = typeof window === "undefined" ? null : readKey(KEY) ?? readKey("wazeefi.v2") ?? readKey("wazeefi.v1");
-    if (!stored) {
-      set({ hydrated: true });
+  hydrate: (userId) => {
+    const cleanUserId = userId.trim();
+    const base = defaultPersisted();
+    if (!cleanUserId) {
+      set({ ...base, activeUserId: null, hydrated: false });
       return;
     }
-    const portals = { ...emptyPortals(), ...stored.portals };
+
+    let stored =
+      typeof window === "undefined"
+        ? null
+        : readKey(jobStoreKeyForUser(cleanUserId));
+    // Unscoped legacy data cannot be attributed safely to a real account.
+    if (!stored && cleanUserId === DEV_USER_ID && typeof window !== "undefined") {
+      for (const key of LEGACY_KEYS) {
+        stored = readKey(key);
+        if (stored) break;
+      }
+    }
+    if (!stored) {
+      set({ ...base, activeUserId: cleanUserId, hydrated: true });
+      return;
+    }
+
+    const rawProfile =
+      stored.profile && typeof stored.profile === "object"
+        ? stored.profile
+        : ({} as Profile);
+    const storedProfile: Profile = {
+      name: String(rawProfile.name ?? "").slice(0, 100),
+      phone: String(rawProfile.phone ?? "").slice(0, 60),
+      email: String(rawProfile.email ?? "").slice(0, 200),
+      linkedin: String(rawProfile.linkedin ?? "").slice(0, 300),
+      city: String(rawProfile.city ?? base.profile.city).slice(0, 100),
+      cvSummary: String(rawProfile.cvSummary ?? "").slice(0, 3000),
+      dailyGoalTarget: Math.min(
+        25,
+        Math.max(
+          1,
+          Math.trunc(Number(rawProfile.dailyGoalTarget)) || base.profile.dailyGoalTarget,
+        ),
+      ),
+      recommendationLang: ["bilingual", "ar", "en"].includes(
+        rawProfile.recommendationLang,
+      )
+        ? rawProfile.recommendationLang
+        : base.profile.recommendationLang,
+      customRoles: Array.isArray(rawProfile.customRoles)
+        ? [...new Set(rawProfile.customRoles.filter((role) => typeof role === "string"))]
+            .map((role) => role.trim().slice(0, 60))
+            .filter(Boolean)
+            .slice(0, 25)
+        : [],
+    };
+
+    const portals = {
+      ...emptyPortals(),
+      ...(stored.portals && typeof stored.portals === "object"
+        ? stored.portals
+        : {}),
+    };
     (["indeed", "linkedin", "bayt"] as PortalId[]).forEach((id) => {
       const item = portals[id];
       portals[id] = {
-        displayName: item?.displayName ?? "",
-        profileUrl: item?.profileUrl ?? "",
-        email: item?.email ?? "",
-        linked: Boolean(item?.linked),
+        displayName: String(item?.displayName ?? "").slice(0, 100),
+        profileUrl: String(item?.profileUrl ?? "").slice(0, 500),
+        email: String(item?.email ?? "").slice(0, 200),
       };
     });
-    if (!portals.linkedin.profileUrl && stored.profile?.linkedin) {
-      portals.linkedin.profileUrl = stored.profile.linkedin;
+    if (!portals.linkedin.profileUrl && storedProfile.linkedin) {
+      portals.linkedin.profileUrl = storedProfile.linkedin;
     }
-    const storedProfile = { ...defaultProfile, ...stored.profile };
-    if (!storedProfile.name.trim()) storedProfile.name = defaultProfile.name;
-    if (!storedProfile.city.trim()) storedProfile.city = defaultProfile.city;
-    if (!storedProfile.cvSummary.trim()) storedProfile.cvSummary = defaultProfile.cvSummary;
+
+    const selectedRoles = Array.isArray(stored.selectedRoles)
+      ? stored.selectedRoles.filter((role) => typeof role === "string")
+      : [];
+    const selectedSourceIds = Array.isArray(stored.selectedSourceIds)
+      ? stored.selectedSourceIds.filter((id) => typeof id === "string")
+      : [];
     set({
+      ...base,
       profile: storedProfile,
-      applications: Array.isArray(stored.applications) ? stored.applications.map(normalizeApp) : [],
-      selectedRoles: stored.selectedRoles?.length ? stored.selectedRoles : defaults.selectedRoles,
-      selectedSourceIds: stored.selectedSourceIds?.length
-        ? stored.selectedSourceIds
-        : defaults.selectedSourceIds,
-      cityId: stored.cityId || defaults.cityId,
-      searchRole: stored.searchRole || defaults.searchRole,
+      applications: Array.isArray(stored.applications)
+        ? stored.applications
+            .filter((app) => app && typeof app === "object")
+            .map(normalizeApp)
+        : [],
+      selectedRoles: selectedRoles.length ? selectedRoles : base.selectedRoles,
+      selectedSourceIds: selectedSourceIds.length
+        ? selectedSourceIds
+        : base.selectedSourceIds,
+      cityId: String(stored.cityId || base.cityId),
+      searchRole: String(stored.searchRole || base.searchRole),
       theme: stored.theme === "light" ? "light" : "dark",
       portals,
-      liveJobs: Array.isArray(stored.liveJobs) ? stored.liveJobs : [],
-      liveJobsAt: stored.liveJobsAt ?? 0,
+      liveJobs: Array.isArray(stored.liveJobs)
+        ? stored.liveJobs.filter(
+            (job) =>
+              job &&
+              typeof job === "object" &&
+              typeof job.title === "string" &&
+              typeof job.url === "string" &&
+              isAllowedJobBoardUrl(job.url),
+          )
+        : [],
+      liveJobsAt:
+        typeof stored.liveJobsAt === "number" && Number.isFinite(stored.liveJobsAt)
+          ? stored.liveJobsAt
+          : 0,
       learned: Array.isArray(stored.learned)
         ? stored.learned
             .filter((item) => item && item.question && item.answer)
             .slice(0, 30)
-            .map((item) => ({ question: String(item.question).slice(0, 180), answer: String(item.answer).slice(0, 500) }))
+            .map((item) => ({
+              question: String(item.question).slice(0, 180),
+              answer: String(item.answer).slice(0, 500),
+            }))
         : [],
+      activeUserId: cleanUserId,
       hydrated: true,
     });
   },
@@ -288,15 +414,25 @@ export const useJobStore = create<State>((set, get) => ({
     save(get());
   },
   savePortal: (id, account) => {
-    set((state) => ({ portals: { ...state.portals, [id]: account } }));
+    const cleaned: PortalAccount = {
+      displayName: clean(account.displayName, 100),
+      profileUrl: account.profileUrl.trim()
+        ? safeExternalUrl(account.profileUrl)
+        : "",
+      email: clean(account.email, 200),
+    };
+    set((state) => ({ portals: { ...state.portals, [id]: cleaned } }));
     save(get());
   },
   setSearchRole: (role) => {
-    set({ searchRole: role });
+    set({ searchRole: clean(role, 80) });
     save(get());
   },
   setLiveJobs: (jobs) => {
-    set({ liveJobs: jobs, liveJobsAt: Date.now() });
+    const verified = Array.isArray(jobs)
+      ? jobs.filter((job) => job && isAllowedJobBoardUrl(job.url)).slice(0, 50)
+      : [];
+    set({ liveJobs: verified, liveJobsAt: Date.now() });
     save(get());
   },
   rememberAnswer: (question, answer) => {
@@ -311,28 +447,45 @@ export const useJobStore = create<State>((set, get) => ({
   saveProfile: (profile) => {
     set({
       profile: {
-        ...profile,
-        dailyGoalTarget: Math.min(20, Math.max(1, Number(profile.dailyGoalTarget) || 5)),
+        name: clean(profile.name, 100),
+        phone: clean(profile.phone, 60),
+        email: clean(profile.email, 200),
+        linkedin: profile.linkedin.trim() ? safeExternalUrl(profile.linkedin) : "",
+        city: clean(profile.city, 100) || defaultProfile.city,
+        cvSummary: clean(profile.cvSummary, 3000),
+        dailyGoalTarget: Math.min(
+          25,
+          Math.max(1, Math.trunc(Number(profile.dailyGoalTarget)) || 5),
+        ),
+        recommendationLang: ["bilingual", "ar", "en"].includes(profile.recommendationLang)
+          ? profile.recommendationLang
+          : "bilingual",
+        customRoles: Array.isArray(profile.customRoles)
+          ? [...new Set(profile.customRoles.map((role) => clean(role, 60)).filter(Boolean))].slice(0, 25)
+          : [],
       },
     });
     save(get());
   },
   addApplication: (draft) => {
-    const url = draft.url.trim();
+    const role = clean(draft.role, 120);
+    const rawUrl = clean(draft.url, 1000);
+    const url = rawUrl ? safeExternalUrl(rawUrl) : "";
+    if (!role || (rawUrl && !url)) return "invalid";
     if (url && get().applications.some((app) => app.url === url)) return "duplicate";
     const now = Date.now();
     const application: JobApplication = {
       id: crypto.randomUUID(),
-      role: draft.role.trim(),
-      source: draft.source.trim(),
-      company: draft.company.trim(),
+      role,
+      source: clean(draft.source, 80) || "Manual",
+      company: clean(draft.company, 120),
       url,
-      email: draft.email.trim(),
-      phone: draft.phone.trim(),
+      email: clean(draft.email, 200),
+      phone: clean(draft.phone, 60),
       status: draft.status,
-      notes: draft.notes.trim(),
-      posted: (draft.posted ?? "").trim(),
-      steps: draft.steps ?? emptySteps(),
+      notes: clean(draft.notes, 1000),
+      posted: clean(draft.posted, 80),
+      steps: { ...emptySteps(), ...draft.steps },
       createdAt: now,
       updatedAt: now,
     };
@@ -341,9 +494,25 @@ export const useJobStore = create<State>((set, get) => ({
     return "added";
   },
   updateApplication: (id, patch) => {
+    const cleaned = { ...patch };
+    if (patch.url !== undefined) {
+      const rawUrl = clean(patch.url, 1000);
+      cleaned.url = rawUrl ? safeExternalUrl(rawUrl) : "";
+    }
+    for (const [key, max] of [
+      ["role", 120],
+      ["source", 80],
+      ["company", 120],
+      ["email", 200],
+      ["phone", 60],
+      ["notes", 1000],
+      ["posted", 80],
+    ] as const) {
+      if (patch[key] !== undefined) cleaned[key] = clean(patch[key], max);
+    }
     set((state) => ({
       applications: state.applications.map((app) =>
-        app.id === id ? { ...app, ...patch, updatedAt: Date.now() } : app,
+        app.id === id ? { ...app, ...cleaned, updatedAt: Date.now() } : app,
       ),
     }));
     save(get());
@@ -352,37 +521,67 @@ export const useJobStore = create<State>((set, get) => ({
     set((state) => ({ applications: state.applications.filter((app) => app.id !== id) }));
     save(get());
   },
-  mergeRemoteApplications: (remote) => {
-    if (!Array.isArray(remote) || remote.length === 0) return;
+  mergeRemoteApplications: (remote, expectedUserId) => {
+    if (
+      !Array.isArray(remote) ||
+      remote.length === 0 ||
+      !isCurrentWorkspace(expectedUserId)
+    ) {
+      return;
+    }
     set((state) => {
+      // The request may have started under another account. Check again at the
+      // commit boundary, not only when its promise was created.
+      if (!state.hydrated || state.activeUserId !== expectedUserId) return {};
       const next = [...state.applications];
       for (const item of remote) {
-        const remoteUpdated = item.updated_at ? Date.parse(item.updated_at) : 0;
-        const remoteCreated = item.created_at ? Date.parse(item.created_at) : remoteUpdated || Date.now();
-        const idx = next.findIndex((app) => app.id === item.id || (item.url && app.url === item.url));
-        const mergedSteps: ApplySteps = { ...emptySteps(), ...(item.steps as Partial<ApplySteps>) };
-        const status = (item.status as AppStatus) || "opened";
+        if (
+          !item ||
+          typeof item !== "object" ||
+          !clean(item.id, 128) ||
+          (item.user_id != null && item.user_id !== expectedUserId)
+        ) {
+          continue;
+        }
+        const parseTime = (value: unknown) => {
+          const time = value instanceof Date
+            ? value.getTime()
+            : typeof value === "string" || typeof value === "number"
+              ? new Date(value).getTime()
+              : Number.NaN;
+          return Number.isFinite(time) ? time : 0;
+        };
+        const remoteUpdated = parseTime(item.updated_at);
+        const remoteCreated = parseTime(item.created_at) || remoteUpdated || Date.now();
+        const normalized = normalizeApp({
+          id: item.id,
+          role: item.role,
+          source: "Synced",
+          company: item.company,
+          url: item.url,
+          email: "",
+          phone: "",
+          status: item.status as AppStatus,
+          notes: "",
+          posted: "",
+          steps: item.steps as ApplySteps,
+          createdAt: remoteCreated,
+          updatedAt: remoteUpdated || Date.now(),
+        });
+        // Empty URLs are valid manual entries; a non-empty unsafe URL is not.
+        if (!normalized.role || (item.url && !normalized.url)) continue;
+        const idx = next.findIndex(
+          (app) => app.id === normalized.id || (normalized.url && app.url === normalized.url),
+        );
         if (idx === -1) {
-          next.push({
-            id: item.id,
-            role: item.role,
-            source: "Synced",
-            company: item.company,
-            url: item.url,
-            email: "",
-            phone: "",
-            status,
-            notes: "",
-            posted: "",
-            steps: mergedSteps,
-            createdAt: Number.isFinite(remoteCreated) ? remoteCreated : Date.now(),
-            updatedAt: Number.isFinite(remoteUpdated) ? remoteUpdated : Date.now(),
-          });
-        } else if (Number.isFinite(remoteUpdated) && remoteUpdated > next[idx].updatedAt) {
+          next.push(normalized);
+        } else if (remoteUpdated > next[idx].updatedAt) {
           next[idx] = {
             ...next[idx],
-            status,
-            steps: mergedSteps,
+            role: normalized.role,
+            company: normalized.company,
+            status: normalized.status,
+            steps: normalized.steps,
             updatedAt: remoteUpdated,
           };
         }
@@ -390,6 +589,16 @@ export const useJobStore = create<State>((set, get) => ({
       next.sort((a, b) => b.updatedAt - a.updatedAt);
       return { applications: next };
     });
-    save(get());
+    if (isCurrentWorkspace(expectedUserId)) save(get());
   },
 }));
+
+/** Capture before an async task; compare again before applying its result. */
+export function getCurrentWorkspaceUserId(): string | null {
+  const state = useJobStore.getState();
+  return state.hydrated ? state.activeUserId : null;
+}
+
+export function isCurrentWorkspace(userId: string | null): boolean {
+  return userId !== null && getCurrentWorkspaceUserId() === userId;
+}

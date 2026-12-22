@@ -19,6 +19,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -29,15 +30,23 @@ import javax.crypto.spec.GCMParameterSpec
  * Android Keystore AES-GCM key. Client-held keys can still be accessed on a compromised device;
  * public services should prefer an authenticated server-side proxy with per-user rate limits.
  */
-class FoundrySettingsStore(context: Context) {
+class FoundrySettingsStore(context: Context, userId: String) {
+    private val appContext = context.applicationContext
+    private val namespace = namespaceFor(userId)
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences("$PREFS_NAME.$namespace", Context.MODE_PRIVATE)
+
+    init {
+        discardUnownedLegacySettings()
+    }
 
     val endpoint: String get() = prefs.getString(KEY_ENDPOINT, DEFAULT_ENDPOINT).orEmpty()
     val deployment: String get() = prefs.getString(KEY_DEPLOYMENT, DEFAULT_DEPLOYMENT).orEmpty()
     val selectedProvider: String get() = prefs.getString(KEY_PROVIDER, PROVIDER_GEMINI).orEmpty()
-    val hasApiKey: Boolean get() = !prefs.getString(KEY_ENCRYPTED_API_KEY, null).isNullOrBlank()
-    val hasJSearchApiKey: Boolean get() = !prefs.getString(KEY_ENCRYPTED_JSEARCH_API_KEY, null).isNullOrBlank()
+    val hasApiKey: Boolean get() = !storedSecret(KEY_ENCRYPTED_API_KEY).isNullOrBlank()
+    val hasJSearchApiKey: Boolean get() = !storedSecret(KEY_ENCRYPTED_JSEARCH_API_KEY).isNullOrBlank()
+    val legacySettingsRequireReentry: Boolean
+        get() = prefs.getBoolean(KEY_LEGACY_REENTRY_REQUIRED, false)
 
     fun isFoundryConfigured(): Boolean =
         isSupportedEndpoint(endpoint) && deployment.isNotBlank() && readApiKey().isNotBlank()
@@ -99,8 +108,64 @@ class FoundrySettingsStore(context: Context) {
         prefs.edit().remove(KEY_ENCRYPTED_JSEARCH_API_KEY).apply()
     }
 
+    fun dismissLegacySettingsNotice() {
+        prefs.edit().remove(KEY_LEGACY_REENTRY_REQUIRED).apply()
+    }
+
+    /**
+     * The pre-namespaced format has no owner marker. Copying it to the first UID
+     * could disclose another person's settings and API keys on a shared device,
+     * so legacy material is never imported. Record a re-entry notice before
+     * cleanup, then retry either failed cleanup operation on the next creation.
+     */
+    private fun discardUnownedLegacySettings() {
+        synchronized(LEGACY_CLEANUP_LOCK) {
+            try {
+                val legacyPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val hasLegacyValues = legacyPrefs.all.isNotEmpty()
+                val keyStore = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
+                val hasLegacyKey = keyStore.containsAlias(KEY_ALIAS)
+                if (!hasLegacyValues && !hasLegacyKey) return
+
+                if (hasLegacyValues && !legacySettingsRequireReentry) {
+                    if (!prefs.edit().putBoolean(KEY_LEGACY_REENTRY_REQUIRED, true).commit()) {
+                        throw IllegalStateException("Could not record the legacy settings notice.")
+                    }
+                }
+
+                var cleanupFailure: Exception? = null
+                if (hasLegacyValues) {
+                    try {
+                        if (!legacyPrefs.edit().clear().commit()) {
+                            throw IllegalStateException("Could not clear legacy preferences.")
+                        }
+                    } catch (e: Exception) {
+                        cleanupFailure = e
+                    }
+                }
+                if (hasLegacyKey) {
+                    try {
+                        keyStore.deleteEntry(KEY_ALIAS)
+                    } catch (e: Exception) {
+                        if (cleanupFailure == null) cleanupFailure = e
+                    }
+                }
+                cleanupFailure?.let { throw it }
+            } catch (_: Exception) {
+                // No legacy value was imported. A subsequent authenticated store
+                // creation retries cleanup; the per-user notice remains visible.
+            }
+        }
+    }
+
+    private fun storedSecret(preferenceKey: String): String? = try {
+        prefs.getString(preferenceKey, null)
+    } catch (_: Exception) {
+        null
+    }
+
     private fun readSecret(preferenceKey: String): String {
-        val stored = prefs.getString(preferenceKey, null) ?: return ""
+        val stored = storedSecret(preferenceKey) ?: return ""
         return try {
             val packed = Base64.decode(stored, Base64.NO_WRAP)
             require(packed.size > GCM_IV_BYTES)
@@ -110,7 +175,8 @@ class FoundrySettingsStore(context: Context) {
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(encrypted), Charsets.UTF_8)
         } catch (_: Exception) {
-            prefs.edit().remove(preferenceKey).apply()
+            // Keep ciphertext after transient Keystore failures or corruption.
+            // Only the explicit clear actions in AI Settings may delete it.
             ""
         }
     }
@@ -132,13 +198,14 @@ class FoundrySettingsStore(context: Context) {
 
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null)
+        val keyAlias = "$KEY_ALIAS.$namespace"
+        val existing = keyStore.getKey(keyAlias, null)
         if (existing is SecretKey) return existing
 
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEY_STORE)
         generator.init(
             KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
+                keyAlias,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
             )
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -152,7 +219,7 @@ class FoundrySettingsStore(context: Context) {
     companion object {
         const val PROVIDER_GEMINI = "gemini"
         const val PROVIDER_FOUNDRY = "foundry"
-        const val DEFAULT_ENDPOINT = "https://chesterxonlineagentai-resource.openai.azure.com/openai/v1"
+        const val DEFAULT_ENDPOINT = ""
         const val DEFAULT_DEPLOYMENT = ""
         private const val PREFS_NAME = "wazifati_ai_provider"
         private const val KEY_ENDPOINT = "foundry_endpoint"
@@ -160,11 +227,22 @@ class FoundrySettingsStore(context: Context) {
         private const val KEY_PROVIDER = "selected_provider"
         private const val KEY_ENCRYPTED_API_KEY = "foundry_api_key_encrypted"
         private const val KEY_ENCRYPTED_JSEARCH_API_KEY = "jsearch_api_key_encrypted"
+        private const val KEY_LEGACY_REENTRY_REQUIRED = "legacy_reentry_required"
         private const val KEY_ALIAS = "wazifati_foundry_aes_key"
         private const val ANDROID_KEY_STORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_BYTES = 12
         private const val GCM_TAG_BITS = 128
+        private val LEGACY_CLEANUP_LOCK = Any()
+
+        internal fun namespaceFor(userId: String): String {
+            val clean = userId.trim()
+            require(clean.isNotEmpty() && clean.length <= 128) { "A valid user ID is required." }
+            return MessageDigest.getInstance("SHA-256")
+                .digest(clean.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                .take(32)
+        }
 
         fun isSupportedEndpoint(value: String): Boolean {
             return try {

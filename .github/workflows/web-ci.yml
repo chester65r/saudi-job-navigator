@@ -1,9 +1,8 @@
 name: Web & Python CI
 
 on:
+  # Exercise repair branches before they are merged into main.
   push:
-    branches:
-      - main
   pull_request:
     branches:
       - main
@@ -30,7 +29,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.12.0"
           cache: npm
 
       - name: Install dependencies
@@ -45,5 +44,53 @@ jobs:
       - name: Run unit tests
         run: npm test
 
+      - name: Run PGlite integration checks
+        run: npm run check:pglite
+
+      - name: Install Chromium for browser integration checks
+        run: npx playwright install --with-deps chromium
+
+      - name: Run real PostgreSQL and authenticated browser checks
+        run: npm run check:postgres:browser
+
+      - name: Run auth-off browser smoke
+        run: npm run test:e2e
+
       - name: Build web app
         run: npm run build
+
+      - name: Build standalone container image
+        run: docker build --tag dawam-web-ci .
+
+      - name: Smoke standalone container runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --detach --rm --name dawam-web-ci \
+            --publish 4187:8080 \
+            --env VITE_AUTH_ENABLED=false \
+            dawam-web-ci
+          cleanup() {
+            docker logs dawam-web-ci 2>&1 || true
+            docker rm --force dawam-web-ci >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          for attempt in {1..60}; do
+            if curl --fail --silent http://127.0.0.1:4187/ >/dev/null; then
+              break
+            fi
+            if [[ "$attempt" == 60 ]]; then
+              echo "Standalone container did not become ready" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          test "$(curl --silent --output /tmp/dawam-session --write-out '%{http_code}' http://127.0.0.1:4187/api/auth/get-session)" = 200
+          test "$(cat /tmp/dawam-session)" = null
+          test "$(curl --silent --head --output /dev/null --write-out '%{http_code}' http://127.0.0.1:4187/api/auth/get-session)" = 200
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' --request POST --header 'content-type: application/json' --data '{}' http://127.0.0.1:4187/api/auth/sign-in/social)" = 404
+          if docker logs dawam-web-ci 2>&1 | grep --extended-regexp 'unhandledRejection|PGLite bootstrap failed|Database schema mismatch'; then
+            echo "Standalone container logged a runtime failure" >&2
+            exit 1
+          fi
+          echo "Standalone container HTTP smoke passed (explicit auth-off demo mode)"

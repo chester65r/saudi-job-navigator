@@ -26,18 +26,48 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isValidHttpsUrl(value, maxLength) {
+      return value is string && value.size() <= maxLength &&
+             (value.size() == 0 || value.matches('^https://[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(:443)?([/?#].*)?$'));
+    }
+
+    function isValidCustomRoles(value) {
+      return value is list && value.size() <= 25 &&
+        (value.size() <= 0 || (value[0] is string && value[0].size() >= 1 && value[0].size() <= 60)) &&
+        (value.size() <= 1 || (value[1] is string && value[1].size() >= 1 && value[1].size() <= 60)) &&
+        (value.size() <= 2 || (value[2] is string && value[2].size() >= 1 && value[2].size() <= 60)) &&
+        (value.size() <= 3 || (value[3] is string && value[3].size() >= 1 && value[3].size() <= 60)) &&
+        (value.size() <= 4 || (value[4] is string && value[4].size() >= 1 && value[4].size() <= 60)) &&
+        (value.size() <= 5 || (value[5] is string && value[5].size() >= 1 && value[5].size() <= 60)) &&
+        (value.size() <= 6 || (value[6] is string && value[6].size() >= 1 && value[6].size() <= 60)) &&
+        (value.size() <= 7 || (value[7] is string && value[7].size() >= 1 && value[7].size() <= 60)) &&
+        (value.size() <= 8 || (value[8] is string && value[8].size() >= 1 && value[8].size() <= 60)) &&
+        (value.size() <= 9 || (value[9] is string && value[9].size() >= 1 && value[9].size() <= 60)) &&
+        (value.size() <= 10 || (value[10] is string && value[10].size() >= 1 && value[10].size() <= 60)) &&
+        (value.size() <= 11 || (value[11] is string && value[11].size() >= 1 && value[11].size() <= 60)) &&
+        (value.size() <= 12 || (value[12] is string && value[12].size() >= 1 && value[12].size() <= 60)) &&
+        (value.size() <= 13 || (value[13] is string && value[13].size() >= 1 && value[13].size() <= 60)) &&
+        (value.size() <= 14 || (value[14] is string && value[14].size() >= 1 && value[14].size() <= 60)) &&
+        (value.size() <= 15 || (value[15] is string && value[15].size() >= 1 && value[15].size() <= 60)) &&
+        (value.size() <= 16 || (value[16] is string && value[16].size() >= 1 && value[16].size() <= 60)) &&
+        (value.size() <= 17 || (value[17] is string && value[17].size() >= 1 && value[17].size() <= 60)) &&
+        (value.size() <= 18 || (value[18] is string && value[18].size() >= 1 && value[18].size() <= 60)) &&
+        (value.size() <= 19 || (value[19] is string && value[19].size() >= 1 && value[19].size() <= 60)) &&
+        (value.size() <= 20 || (value[20] is string && value[20].size() >= 1 && value[20].size() <= 60)) &&
+        (value.size() <= 21 || (value[21] is string && value[21].size() >= 1 && value[21].size() <= 60)) &&
+        (value.size() <= 22 || (value[22] is string && value[22].size() >= 1 && value[22].size() <= 60)) &&
+        (value.size() <= 23 || (value[23] is string && value[23].size() >= 1 && value[23].size() <= 60)) &&
+        (value.size() <= 24 || (value[24] is string && value[24].size() >= 1 && value[24].size() <= 60));
+    }
+
     function isValidUserProfile(data) {
       return data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128 &&
              data.name is string && data.name.size() <= 100 &&
              data.phone is string && data.phone.size() <= 60 &&
              data.email is string && data.email.size() <= 200 &&
-             data.linkedin is string && data.linkedin.size() <= 300 &&
+             isValidHttpsUrl(data.linkedin, 300) &&
              data.city is string && data.city.size() <= 100 &&
-             (!('customRoles' in data) || (
-               data.customRoles is list &&
-               data.customRoles.size() <= 25 &&
-               (data.customRoles.size() == 0 || data.customRoles[0] is string)
-             )) &&
+             (!('customRoles' in data) || isValidCustomRoles(data.customRoles)) &&
              (!('cvSummary' in data) || (data.cvSummary is string && data.cvSummary.size() <= 3000)) &&
              (!('dailyGoalTarget' in data) || (data.dailyGoalTarget is int && data.dailyGoalTarget >= 1 && data.dailyGoalTarget <= 25)) &&
              (!('recommendationLang' in data) || (data.recommendationLang is string && data.recommendationLang in ['bilingual', 'ar', 'en']));
@@ -48,7 +78,7 @@ service cloud.firestore {
              data.role is string && data.role.size() >= 1 && data.role.size() <= 120 &&
              data.source is string && data.source.size() >= 1 && data.source.size() <= 80 &&
              data.company is string && data.company.size() <= 120 &&
-             data.url is string && data.url.size() <= 1000 &&
+             isValidHttpsUrl(data.url, 1000) &&
              data.email is string && data.email.size() <= 200 &&
              data.phone is string && data.phone.size() <= 60 &&
              data.status is string && data.status in ['opened', 'applied', 'contacted', 'interview', 'offer', 'rejected'] &&
@@ -56,7 +86,9 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
+      allow get: if isOwner(userId) && isValidId(userId) &&
+                    (!exists(/databases/$(database)/documents/users/$(userId)) ||
+                     resource.data.userId == request.auth.uid);
       allow list: if false;
 
       allow create: if isOwner(userId) &&
@@ -78,8 +110,10 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && isValidId(userId);
 
       match /applications/{applicationId} {
-        allow get: if isOwner(userId) && isValidId(applicationId);
-        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(applicationId) &&
+                      (!exists(/databases/$(database)/documents/users/$(userId)/applications/$(applicationId)) ||
+                       resource.data.userId == request.auth.uid);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
 
         allow create: if isOwner(userId) &&
                          isValidId(applicationId) &&
@@ -101,7 +135,8 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly(['company', 'role', 'email', 'phone', 'url', 'notes', 'status', 'updatedAt'])
                          );
 
-        allow delete: if isOwner(userId) && isValidId(applicationId);
+        allow delete: if isOwner(userId) && isValidId(applicationId) &&
+                         resource.data.userId == request.auth.uid;
       }
     }
   }

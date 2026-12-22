@@ -1,11 +1,13 @@
 # Repository instructions
 
-This repository is the native Android source of truth for Saudi Job Navigator (وظيفتي).
+This repository contains Dawam's native Android and web implementations. They share product goals and design tokens but do not yet share one authentication/database backend.
 
 ## Project shape
-- Native Android application in Kotlin and Jetpack Compose.
+- Native Android application in Kotlin and Jetpack Compose under `app/`.
+- Dawam web application under `src/`, with its own routes, components, styles, and server helpers.
 - Gradle multi-project root with the Android app in `app/`.
-- Firebase Authentication and user-scoped Cloud Firestore for signed-in user data.
+- Native: Firebase Authentication and user-scoped Cloud Firestore. Web: Better Auth and PostgreSQL/PGlite.
+- See `docs/dawam-rollout.md` for phased scope and verification status and `docs/firebase-android-setup.md` for real native account setup.
 - Gemini through Firebase AI Logic; Microsoft Foundry is an optional provider for structured job import and job-match analysis.
 
 ## Safe change rules
@@ -23,7 +25,8 @@ This repository is the native Android source of truth for Saudi Job Navigator (�
 - JDK 17, Android SDK 36, Gradle wrapper 9.3.1.
 - Run `./gradlew :app:testDebugUnitTest :app:assembleDebug`.
 - A valid `app/google-services.json` is required for Firebase-connected builds. Do not commit it.
-- Debug builds use the standard local debug keystore. Release signing values must be supplied through private Gradle properties or environment variables.
+- Local debug builds use the standard local debug keystore. Remote Firebase-connected previews require the stable PKCS#12 preview flow in the setup guide. Release signing values must be supplied through private Gradle properties or environment variables.
+- Run `npm run check:native-design` after changing shared visual tokens and `npm run check:firebase` when real Firebase configuration is available. These are structural checks, not device/OAuth tests.
 - Report exactly which build and tests have actually been executed; do not claim an unrun check passed.
 
 ## Web application (TanStack Start)

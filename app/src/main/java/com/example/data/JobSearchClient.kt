@@ -1,8 +1,12 @@
 package com.example.data
 
+import com.example.domain.WebUrlValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -39,10 +43,17 @@ class JobSearchClient(
         if (apiKey.isEmpty()) {
             return LiveJobFeedState.MissingApiKey
         }
+        if (apiKey.length > 4_096) {
+            return LiveJobFeedState.Error("مفتاح JSearch غير صالح.")
+        }
 
         return withContext(Dispatchers.IO) {
-            val primaryRole = roles.firstOrNull()?.trim().orEmpty().ifBlank { "Sales Specialist" }
-            val locationQuery = if (cityId == "all") "Saudi Arabia" else "$cityId Saudi Arabia"
+            val primaryRole = roles.firstOrNull()?.trim()?.take(80).orEmpty().ifBlank { "Sales Specialist" }
+            val locationQuery = if (cityId == "all") {
+                "Saudi Arabia"
+            } else {
+                "${cityId.take(40)} Saudi Arabia"
+            }
             val queryText = "$primaryRole in $locationQuery"
             val encodedQuery = URLEncoder.encode(queryText, StandardCharsets.UTF_8.toString())
             val endpoint = "https://jsearch.p.rapidapi.com/search?query=$encodedQuery&page=1&num_pages=1&country=sa&date_posted=week"
@@ -54,6 +65,7 @@ class JobSearchClient(
                     requestMethod = "GET"
                     connectTimeout = 15_000
                     readTimeout = 20_000
+                    instanceFollowRedirects = false
                     setRequestProperty("X-RapidAPI-Key", apiKey)
                     setRequestProperty("X-RapidAPI-Host", "jsearch.p.rapidapi.com")
                     setRequestProperty("Accept", "application/json")
@@ -65,7 +77,7 @@ class JobSearchClient(
                 } else {
                     connection.errorStream
                 }
-                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val body = stream?.use { readBounded(it) }.orEmpty()
 
                 if (statusCode !in 200..299) {
                     val errorHint = when (statusCode) {
@@ -76,32 +88,39 @@ class JobSearchClient(
                     return@withContext LiveJobFeedState.Error(errorHint)
                 }
 
+                val contentType = connection.contentType?.substringBefore(';')?.trim().orEmpty()
+                if (!contentType.equals("application/json", ignoreCase = true)) {
+                    return@withContext LiveJobFeedState.Error("تعذر جلب الوظائف: استجابة غير صالحة.")
+                }
+
                 val root = JSONObject(body)
                 val dataArray = root.optJSONArray("data")
-                val listings = if (dataArray == null) {
-                    emptyList()
-                } else {
-                    (0 until dataArray.length()).mapNotNull { idx ->
+                    ?: return@withContext LiveJobFeedState.Error("تعذر جلب الوظائف: استجابة غير صالحة.")
+                val listings = run {
+                    (0 until dataArray.length()).asSequence().mapNotNull { idx ->
                         val item = dataArray.optJSONObject(idx) ?: return@mapNotNull null
-                        val title = item.optString("job_title").trim()
-                        val applyUrl = item.optString("job_apply_link").trim()
-                        if (title.isEmpty() || applyUrl.isEmpty()) return@mapNotNull null
+                        val title = item.optString("job_title").trim().take(160)
+                        val applyUrl = WebUrlValidator.normalizeHttps(
+                            item.optString("job_apply_link"),
+                            1_000
+                        ) ?: return@mapNotNull null
+                        if (title.isEmpty()) return@mapNotNull null
 
-                        val company = item.optString("employer_name").trim().ifBlank { "شركة في السعودية" }
+                        val company = item.optString("employer_name").trim().take(160).ifBlank { "شركة في السعودية" }
                         val city = listOf(
-                            item.optString("job_city").trim(),
-                            item.optString("job_country").trim()
+                            item.optString("job_city").trim().take(80),
+                            item.optString("job_country").trim().take(80)
                         ).filter { it.isNotEmpty() }.joinToString("، ").ifBlank { "السعودية" }
 
-                        val fullDescription = item.optString("job_description").trim()
-                        val emailMatch = EMAIL_REGEX.find(fullDescription)?.value.orEmpty()
+                        val fullDescription = item.optString("job_description").trim().take(20_000)
+                        val emailMatch = EMAIL_REGEX.find(fullDescription)?.value?.take(200).orEmpty()
                         val snippet = fullDescription.replace(Regex("\\s+"), " ").take(220)
                         val postedAt = item.optString("job_posted_at_datetime_utc")
                             .trim()
                             .take(10)
 
                         LiveJobListing(
-                            jobId = item.optString("job_id").trim().ifBlank { "$company-$title-$idx" },
+                            jobId = item.optString("job_id").trim().ifBlank { "$company-$title-$idx" }.take(128),
                             title = title,
                             company = company,
                             city = city,
@@ -110,7 +129,7 @@ class JobSearchClient(
                             descriptionSnippet = snippet,
                             postedAt = postedAt
                         )
-                    }.take(12)
+                    }.take(12).toList()
                 }
 
                 LiveJobFeedState.Success(listings)
@@ -126,7 +145,24 @@ class JobSearchClient(
         }
     }
 
-    private companion object {
+    internal companion object {
+        private const val MAX_RESPONSE_BYTES = 1_000_000
         val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+
+        internal fun readBounded(input: InputStream, maxBytes: Int = MAX_RESPONSE_BYTES): String {
+            require(maxBytes > 0)
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(4_096)
+            var total = 0
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count == 0) continue
+                total += count
+                if (total > maxBytes) throw IOException("Job search response is too large.")
+                output.write(buffer, 0, count)
+            }
+            return String(output.toByteArray(), Charsets.UTF_8)
+        }
     }
 }
