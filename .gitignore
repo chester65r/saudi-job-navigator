@@ -45,6 +45,10 @@ dist-ssr
 __pycache__/
 *.py[cod]
 
+# Private Career Operations screening policy and profile
+*.private.json
+career_ops_policy.json
+
 # Android / Gradle generated output
 .gradle/
 **/build/

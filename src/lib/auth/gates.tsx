@@ -16,6 +16,7 @@ import {
 import { hasGateSessionMarker } from "./gate-session-marker";
 import { resolveAuthConfiguration, resolveSignInGateState } from "./sign-in-gate";
 import { useCurrentUser, useCurrentUserState } from "./use-current-user";
+import { useT } from "../i18n";
 import { useAuthStatusState } from "./auth-status-context";
 import type { GrokProvider } from "./providers";
 
@@ -99,6 +100,7 @@ export function SignInGate({
   children: ReactNode;
   fallback?: ReactNode;
 }) {
+  const t = useT();
   const { user, isPending } = useCurrentUserState();
   const authStatus = useAuthStatusState();
   let configuration: AuthConfiguration;
@@ -146,21 +148,21 @@ export function SignInGate({
   if (!configuration.loading && state !== "pending") {
     if (configuration.statusError) {
       content = (
-        <AuthNotice title="Sign-in status is unavailable">
-          The server could not verify this origin. Reload to try again; protected data and the development identity remain unavailable.
+        <AuthNotice title={t("Sign-in status is unavailable")}>
+          {t("The server could not verify this origin. Reload to try again; protected data and the development identity remain unavailable.")}
         </AuthNotice>
       );
     } else if (!configuration.authOriginAllowed) {
-      content = <AuthNotice title="Sign-in is unavailable here">{AUTH_ORIGIN_BLOCKED_MESSAGE}</AuthNotice>;
+      content = <AuthNotice title={t("Sign-in is unavailable here")}>{AUTH_ORIGIN_BLOCKED_MESSAGE}</AuthNotice>;
     } else if (
       configuration.devFallbackBlocked ||
       (authEnabled && !configuration.configured && !user)
     ) {
       content = (
         <AuthNotice title={configuration.devFallbackBlocked
-          ? "Sign-in is required for this deployment"
-          : "Sign-in is not configured"}>
-          Configure Google or Grok OAuth on the server. The shared development identity is available only when auth is explicitly disabled and no real database is configured; protected data never falls back to that identity in a deployment.
+          ? t("Sign-in is required for this deployment")
+          : t("Sign-in is not configured")}>
+          {t("Configure Google or Grok OAuth and a database on the server. The shared development identity is available only when auth is explicitly disabled and no real database is configured; protected data never falls back to that identity in a deployment.")}
         </AuthNotice>
       );
     } else if (state === "signed_in") {
@@ -178,6 +180,7 @@ export function SignInGate({
 
 export function SignInButtons() {
   const { providers, authOriginAllowed: originAllowed } = useContext(AuthConfigurationContext);
+  const t = useT();
   const [pendingProvider, setPendingProvider] = useState<string | null>(null);
   const [error, setError] = useState("");
   if (!originAllowed) return null;
@@ -192,13 +195,13 @@ export function SignInButtons() {
             setError("");
             setPendingProvider(p.providerId);
             void signIn(p.providerId, { callbackURL: "/" }).catch((reason: unknown) => {
-              setError(reason instanceof Error ? reason.message : "Sign-in failed");
+              setError(reason instanceof Error ? reason.message : t("Sign-in failed"));
               setPendingProvider(null);
             });
           }}
           className="w-full cursor-pointer rounded-md border border-neutral-300 px-4 py-2 hover:bg-neutral-100 disabled:cursor-wait disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-900"
         >
-          {pendingProvider === p.providerId ? "Opening sign-in…" : `Continue with ${p.label}`}
+          {pendingProvider === p.providerId ? t("Opening sign-in…") : t("Continue with {name}", { name: p.label })}
         </button>
       ))}
       {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
@@ -214,6 +217,7 @@ export function SignInButtons() {
  * straight back in, so a sign-out control there is a broken loop.
  */
 export function UserButton() {
+  const t = useT();
   const user = useCurrentUser();
   // Sign-out can take a moment (and can fail when deployed), so the control
   // shows it is working and cannot be fired twice.
@@ -250,7 +254,7 @@ export function UserButton() {
           }}
           className="cursor-pointer text-sm underline-offset-4 opacity-70 hover:underline disabled:cursor-wait disabled:no-underline"
         >
-          {signingOut ? "Signing out…" : "Sign out"}
+          {signingOut ? t("Signing out…") : t("Sign out")}
         </button>
       )}
     </div>

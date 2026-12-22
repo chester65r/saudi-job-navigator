@@ -1,0 +1,10 @@
+{
+  "target_job_families": ["account manager", "business development"],
+  "skip_role_keywords": ["telesales"],
+  "permanent_excluded_employers": ["example current employer"],
+  "immediate_stop_employers": [],
+  "immediate_stop_company_roles": [["example company", "sales executive"]],
+  "immediate_stop_oracle_ids": [],
+  "bounced_domains": ["bounced.example"],
+  "prohibited_claim_patterns": [["\\b100% guaranteed\\b", "Unverified claim"]]
+}

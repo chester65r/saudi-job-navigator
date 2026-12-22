@@ -367,7 +367,7 @@ async function checkAuthRuntime(databaseUrl, sqlPool) {
     const listId = await serverFunctionId(
       origin,
       "/src/lib/career-server.ts",
-      "loadCareerApplicationsFn",
+      "loadCareerWorkspaceFn",
     );
     const anonymousList = await callServerFunction(origin, listId, { method: "GET" });
     assert.equal(anonymousList.status, 401);
@@ -421,11 +421,13 @@ try {
     "_migrations",
     "career_applications",
     "career_evaluations",
+    "career_profiles",
     "connector_rate_limits",
   ]);
   assert.deepEqual(await migrationNames(admin), [
     "0002_career_applications.sql",
     "0003_connector_rate_limits.sql",
+    "0004_career_cloud_sync.sql",
   ]);
 
   // A rerun must be a no-op, then enabling auth later must preserve app rows.
@@ -455,6 +457,7 @@ try {
     "0001_auth.sql",
     "0002_career_applications.sql",
     "0003_connector_rate_limits.sql",
+    "0004_career_cloud_sync.sql",
   ]);
   assert.equal(
     (await listCareerApplications(sql, "alice"))[0]?.role,
@@ -485,6 +488,26 @@ try {
   assert.deepEqual(await recordCareerEvaluation(sql, evaluation("cross-user", "bob-id")), []);
   assert.equal((await recordCareerEvaluation(sql, evaluation("own", "shared-id"))).length, 1);
 
+  // Deletion erases content, survives a late upload, and stays per account.
+  const { deleteCareerApplication, listDeletedApplicationIds, loadCareerProfile, upsertCareerProfile } = await import("../src/lib/career-persistence.ts");
+  await upsertCareerApplication(sql, { ...application("gone", "alice", "Secret role"), notes: "secret note" });
+  assert.equal((await listCareerApplications(sql, "alice")).find((row) => row.id === "gone")?.notes, "secret note");
+  await recordCareerEvaluation(sql, evaluation("gone-eval", "gone"));
+  await deleteCareerApplication(sql, "bob", "gone");
+  assert.deepEqual(await listDeletedApplicationIds(sql, "alice"), [], "another user must not delete it");
+  await deleteCareerApplication(sql, "alice", "gone");
+  assert.deepEqual(await listDeletedApplicationIds(sql, "alice"), ["gone"]);
+  assert.deepEqual(await listDeletedApplicationIds(sql, "bob"), []);
+  assert.deepEqual(await upsertCareerApplication(sql, application("gone", "alice", "Revived")), []);
+  assert.deepEqual(await recordCareerEvaluation(sql, evaluation("late-eval", "gone")), []);
+  const [tombstone] = await sql.query("SELECT role, company, notes, url FROM career_applications WHERE id = 'gone'");
+  assert.deepEqual(tombstone, { role: "", company: "", notes: "", url: "" });
+  assert.deepEqual(await sql.query("SELECT id FROM career_evaluations WHERE id = 'gone-eval'"), []);
+  await upsertCareerProfile(sql, "alice", { name: "Alice" });
+  await upsertCareerProfile(sql, "alice", { name: "Alice 2" });
+  assert.deepEqual((await loadCareerProfile(sql, "alice"))?.profile, { name: "Alice 2" });
+  assert.equal(await loadCareerProfile(sql, "bob"), null);
+
   const decisions = await Promise.all(
     Array.from({ length: 20 }, () => consumeConnectorRateLimit(sql, "alice", "gmail", 10)),
   );
@@ -513,8 +536,9 @@ try {
       "0001_auth.sql",
       "0002_career_applications.sql",
       "0003_connector_rate_limits.sql",
+      "0004_career_cloud_sync.sql",
     ]);
-    assert.equal((await concurrent.query("SELECT COUNT(*)::int AS count FROM _migrations")).rows[0].count, 3);
+    assert.equal((await concurrent.query("SELECT COUNT(*)::int AS count FROM _migrations")).rows[0].count, 4);
   } finally {
     await concurrent.end();
   }

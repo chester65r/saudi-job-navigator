@@ -1,3 +1,4 @@
+import { UNTRUSTED_DATA_RULE, untrustedData } from "./prompt-safety.ts";
 import { readJsonLimited } from "./json-http.ts";
 
 export type AiProvider = "gemini" | "xai" | "local";
@@ -271,14 +272,17 @@ export async function analyzeJob(
   fetchImpl: typeof fetch = fetch,
   env: Record<string, string | undefined> = process.env,
 ): Promise<JobAnalysis> {
-  const prompt = `Analyze this Saudi Arabia job fit internally. Never invent credentials or employers.
-Role: ${clip(input.role, 120)}
-Company: ${clip(input.company || "Unspecified", 80)}
-City: ${clip(input.city || "Saudi Arabia", 80)}
-Candidate CV summary: ${clip(input.cvSummary || "Not provided", 800)}
-Listing excerpt: ${clip(input.jobDescription || "Not available", 1800)}
+  const prompt = `Analyze how well this candidate fits this Saudi Arabia job. Never invent credentials or employers.
+${UNTRUSTED_DATA_RULE}
 Return strict JSON only:
-{"fitScore":0,"summary":"","strengths":[""],"gaps":[""],"nextAction":""}`;
+{"fitScore":0,"summary":"","strengths":[""],"gaps":[""],"nextAction":""}
+${untrustedData({
+  role: clip(input.role, 120),
+  company: clip(input.company || "Unspecified", 80),
+  city: clip(input.city || "Saudi Arabia", 80),
+  cvSummary: clip(input.cvSummary || "Not provided", 800),
+  listingExcerpt: clip(input.jobDescription || "Not available", 1800),
+})}`;
 
   const llm = await callLlmJson(prompt, fetchImpl, env);
   if (!llm) return analyzeJobLocally(input);
@@ -305,18 +309,21 @@ export async function analyzePipeline(
   const apps = (input.applications ?? []).slice(0, 25);
   if (apps.length === 0) return analyzePipelineLocally(input);
 
-  const summaryLines = apps
-    .map((a) => `- ${clip(a.role, 80)} @ ${clip(a.company || "?", 60)} [${a.status}, ${a.stepsDone}/5 steps]`)
-    .join("\n");
-
-  const prompt = `Analyze this Saudi Arabia job search pipeline internally.
-City: ${clip(input.city || "Saudi Arabia", 80)}
-Daily goal: ${input.dailyGoalTarget ?? 3}
-CV summary: ${clip(input.cvSummary || "Not provided", 600)}
-Tracked applications:
-${summaryLines}
+  const prompt = `Analyze this Saudi Arabia job search pipeline.
+${UNTRUSTED_DATA_RULE}
 Return strict JSON only:
-{"healthScore":0,"summary":"","bottlenecks":[""],"priorities":[""]}`;
+{"healthScore":0,"summary":"","bottlenecks":[""],"priorities":[""]}
+${untrustedData({
+  city: clip(input.city || "Saudi Arabia", 80),
+  dailyGoal: input.dailyGoalTarget ?? 3,
+  cvSummary: clip(input.cvSummary || "Not provided", 600),
+  applications: apps.map((app) => ({
+    role: clip(app.role, 80),
+    company: clip(app.company || "?", 60),
+    status: clip(app.status, 20),
+    stepsDone: `${app.stepsDone}/5`,
+  })),
+})}`;
 
   const llm = await callLlmJson(prompt, fetchImpl, env);
   if (!llm) return analyzePipelineLocally(input);

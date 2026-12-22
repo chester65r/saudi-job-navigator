@@ -1,4 +1,5 @@
 import { pendingMigrations } from "../../scripts/migration-plan.mjs";
+import { isDatabaseMissing, MISSING_DATABASE_MESSAGE } from "./db-policy.ts";
 
 /** Which database backend is active. */
 export type DbSource = "neon" | "pglite";
@@ -17,6 +18,16 @@ const databaseUrl =
  * included. Swap in Neon later by just setting `DATABASE_URL`; no code changes.
  */
 export const dbSource: DbSource = databaseUrl ? "neon" : "pglite";
+
+/** True when a production server has no durable database: every query fails. */
+export const databaseMissing =
+  typeof process !== "undefined" &&
+  isDatabaseMissing({
+    databaseUrl,
+    nodeEnv: process.env.NODE_ENV,
+    authEnabled: process.env.VITE_AUTH_ENABLED,
+    allowEphemeral: process.env.DAWAM_ALLOW_EPHEMERAL_DB,
+  });
 
 /**
  * Minimal shared SQL surface, satisfied by both Neon and PGLite. Both the
@@ -191,6 +202,7 @@ async function createSql(): Promise<Sql> {
         "or a server route loader, never from client code.",
     );
   }
+  if (databaseMissing) throw new Error(MISSING_DATABASE_MESSAGE);
   return dbSource === "neon" ? createNeonSql() : createPgliteSql();
 }
 
@@ -244,7 +256,9 @@ export function ensureDbReady(): Promise<void> {
 const globalBoot = globalThis as typeof globalThis & {
   __pgBootstrapPromise__?: Promise<void>;
 };
-if (typeof window === "undefined" && dbSource === "pglite") {
+if (typeof window === "undefined" && databaseMissing) {
+  console.error(`[db] ${MISSING_DATABASE_MESSAGE}`);
+} else if (typeof window === "undefined" && dbSource === "pglite") {
   globalBoot.__pgBootstrapPromise__ ??= ensureDbReady().catch((err) => {
     globalBoot.__pgBootstrapPromise__ = undefined;
     console.error("[db] PGLite bootstrap failed:", err);

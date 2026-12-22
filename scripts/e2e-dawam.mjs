@@ -115,8 +115,78 @@ try {
   await page.getByRole("button", { name: "Analyze AI" }).click();
   await page.getByText(/Pipeline Health:/i).waitFor({ timeout: 15_000 });
 
+  // Everything about an application must survive losing this browser's storage,
+  // which proves it came back from the account rather than from the device.
+  const freshVisit = async () => {
+    await page.evaluate(() => localStorage.clear());
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: /^Track/ }).click();
+  };
+  const synced = (stage) =>
+    page.waitForFunction(() => {
+      const raw = localStorage.getItem("dawam.v1.u.dev-user");
+      const state = raw && JSON.parse(raw);
+      return (
+        state &&
+        state.deletedIds.length === 0 &&
+        state.profileUpdatedAt === state.profileSyncedAt &&
+        state.applications.every((app) => app.updatedAt === app.syncedAt)
+      );
+    }, null, { timeout: 15_000 }).catch((error) => {
+      throw new Error(`${stage} did not reach the account: ${error.message}`);
+    });
+
+  await page.getByRole("button", { name: "Account" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Test Candidate");
+  await page.getByRole("button", { name: "Save signature" }).click();
+  await page.getByRole("button", { name: "Overview" }).click();
+  await page.getByRole("button", { name: "Prepare on Indeed" }).click();
+  await page.getByLabel("Status").selectOption("interview");
+  await page.getByLabel("Notes").fill("Interview on Sunday");
+  await page.getByLabel("Recruiter email").fill("recruiter@example.com");
+  // A later checklist step must not move an interview back to "Applied".
+  await page.getByRole("button", { name: "Sent by me" }).click();
+  await synced("the application");
+
+  await freshVisit();
+  const row = page.getByRole("button", { name: /Key Account Manager/ });
+  await row.waitFor({ timeout: 15_000 });
+  assert.match(await row.innerText(), /interview/i);
+  await row.click();
+  assert.equal(await page.getByLabel("Notes").inputValue(), "Interview on Sunday");
+  assert.equal(await page.getByLabel("Recruiter email").inputValue(), "recruiter@example.com");
+  await page.getByText("Test Candidate", { exact: true }).waitFor({ timeout: 5_000 });
+
+  await page.getByRole("button", { name: "Delete application" }).click();
+  await page.getByRole("button", { name: "Delete permanently" }).click();
+  await synced("the deletion");
+  await freshVisit();
+  await page.getByText("Nothing tracked yet. Open a role from Overview.").waitFor({ timeout: 5_000 });
+  await page.waitForLoadState("networkidle");
+  assert.equal(await row.count(), 0, "a deleted application must not come back");
+
+  await page.getByLabel("Language").selectOption("ar");
+  await page.getByRole("heading", { name: "المتابعة" }).waitFor({ timeout: 5_000 });
+  assert.deepEqual(
+    await page.evaluate(() => [document.documentElement.lang, document.documentElement.dir]),
+    ["ar", "rtl"],
+  );
+  await page.setViewportSize({ width: 360, height: 740 });
+  for (const tab of ["الرئيسية", "المتابعة", "الحساب"]) {
+    await page.getByRole("button", { name: tab }).click();
+    if (process.env.E2E_SCREENSHOTS) {
+      await page.screenshot({ path: join(process.env.E2E_SCREENSHOTS, `${tab}.png`), fullPage: true });
+    }
+    assert.ok(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      `${tab} must not scroll sideways on a small phone`,
+    );
+  }
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "المتابعة" }).waitFor({ timeout: 15_000 });
+
   assert.deepEqual(pageErrors, []);
-  console.log("E2E smoke passed: Pipeline AI analysis rendered cleanly (auth off).");
+  console.log("E2E smoke passed: analysis, cloud sync, deletion, and Arabic layout (auth off).");
 } catch (error) {
   throw new Error(`${error.message}\nVite logs:\n${logs()}`);
 } finally {

@@ -1,3 +1,4 @@
+import { applicationPrompt, queuePrompt } from "@/lib/assist-prompts";
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "./auth/middleware.ts";
 import { readJsonLimited } from "./json-http.ts";
@@ -106,25 +107,7 @@ export const prepareApplication = createServerFn({ method: "POST" })
       return { ok: false, error: "Assist limit reached; try again later" };
     }
 
-    const known = data.known
-      .filter((item) => item.question && item.answer)
-      .map((item) => `Q: ${item.question}\nA: ${item.answer}`)
-      .join("\n");
-
-    const prompt = `Prepare one Saudi job application. Do not claim the application was submitted.
-Candidate: ${data.name || "the candidate"}
-Role: ${data.role}
-Company: ${data.company || "unknown"}
-CV summary: ${data.summary || "not provided"}
-Known answers:
-${known || "none"}
-Return JSON only: {"letter":"","answers":[{"question":"","answer":""}],"ask":[""]}
-letter is under 140 words and uses only facts from the summary.
-answers reuses known answers that fit this role, maximum 4.
-ask is questions you cannot answer, maximum 2, or [].
-Never invent numbers, employers, or years.`;
-
-    const text = await callAssistLlm(prompt, 700);
+    const text = await callAssistLlm(applicationPrompt(data), 700);
     if (!text) return { ok: false, error: "Could not prepare this application" };
     const match = text.match(/\{[\s\S]*\}/);
     if (!match) return { ok: false, error: "No draft came back" };
@@ -193,24 +176,7 @@ export const prepareQueue = createServerFn({ method: "POST" })
     if (!(await allowServiceRequest(context.userId, "assist", 20))) {
       return { ok: false, error: "Assist limit reached; try again later" };
     }
-    const known = data.known
-      .filter((item) => item.question && item.answer)
-      .map((item) => `Q: ${item.question}\nA: ${item.answer}`)
-      .join("\n");
-    const jobs = data.jobs.map((job, index) => `${index + 1}. ${job.title} at ${job.company || "unknown"} | ${job.url}`).join("\n");
-    const prompt = `Prepare Saudi job applications for this candidate. Do not claim any application was submitted.
-Candidate: ${data.name || "the candidate"}
-CV summary: ${data.summary || "not provided"}
-Known answers:
-${known || "none"}
-Jobs:
-${jobs}
-Return JSON only: {"packs":[{"url":"","letter":"","answers":[{"question":"","answer":""}]}],"ask":[""]}
-One pack per job, same url. letter under 120 words, only facts from the summary.
-answers reuses known answers, maximum 3 per job.
-ask is questions you cannot answer for any of these jobs, maximum 2, or [].
-Never invent numbers, employers, or years.`;
-    const text = await callAssistLlm(prompt, 1400);
+    const text = await callAssistLlm(queuePrompt(data), 1400);
     if (!text) return { ok: false, error: "Could not prepare these applications" };
     const match = text.match(/\{[\s\S]*\}/);
     if (!match) return { ok: false, error: "No draft came back" };

@@ -33,7 +33,7 @@ try {
   const migrations = (await sql.query("SELECT name FROM _migrations ORDER BY name"))
     .map((row) => row.name);
   const authTables = ["account", "session", "user", "verification"];
-  for (const table of ["career_applications", "career_evaluations", "connector_rate_limits"]) {
+  for (const table of ["career_applications", "career_evaluations", "career_profiles", "connector_rate_limits"]) {
     assert.ok(tables.includes(table), `${mode}: missing ${table}`);
   }
   for (const table of authTables) {
@@ -97,6 +97,26 @@ try {
       (await recordCareerEvaluation(sql, evaluation("own-eval", "shared-id"))).length,
       1,
     );
+
+    // Deletion erases content, survives a late upload, and stays per account.
+    const { deleteCareerApplication, listDeletedApplicationIds, loadCareerProfile, upsertCareerProfile } = await server.ssrLoadModule("/src/lib/career-persistence.ts");
+    await upsertCareerApplication(sql, { ...application("gone", "alice", "Secret role"), notes: "secret note" });
+    assert.equal((await listCareerApplications(sql, "alice")).find((row) => row.id === "gone")?.notes, "secret note");
+    await recordCareerEvaluation(sql, evaluation("gone-eval", "gone"));
+    await deleteCareerApplication(sql, "bob", "gone");
+    assert.deepEqual(await listDeletedApplicationIds(sql, "alice"), [], "another user must not delete it");
+    await deleteCareerApplication(sql, "alice", "gone");
+    assert.deepEqual(await listDeletedApplicationIds(sql, "alice"), ["gone"]);
+    assert.deepEqual(await listDeletedApplicationIds(sql, "bob"), []);
+    assert.deepEqual(await upsertCareerApplication(sql, application("gone", "alice", "Revived")), []);
+    assert.deepEqual(await recordCareerEvaluation(sql, evaluation("late-eval", "gone")), []);
+    const [tombstone] = await sql.query("SELECT role, company, notes, url FROM career_applications WHERE id = 'gone'");
+    assert.deepEqual(tombstone, { role: "", company: "", notes: "", url: "" });
+    assert.deepEqual(await sql.query("SELECT id FROM career_evaluations WHERE id = 'gone-eval'"), []);
+    await upsertCareerProfile(sql, "alice", { name: "Alice" });
+    await upsertCareerProfile(sql, "alice", { name: "Alice 2" });
+    assert.deepEqual((await loadCareerProfile(sql, "alice"))?.profile, { name: "Alice 2" });
+    assert.equal(await loadCareerProfile(sql, "bob"), null);
 
     assert.equal(await consumeConnectorRateLimit(sql, "alice", "gmail", 1), true);
     assert.equal(await consumeConnectorRateLimit(sql, "alice", "gmail", 1), false);

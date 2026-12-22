@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 @theme inline {
-  --font-sans: "Barlow", "DIN Alternate", "DIN", "Helvetica Neue", Arial, sans-serif;
+  --font-sans: "Barlow", "IBM Plex Sans Arabic", "DIN Alternate", "DIN", "Helvetica Neue", Arial, sans-serif;
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
@@ -80,6 +80,16 @@
   text-transform: uppercase;
 }
 
+/* Arabic letters join, so tracking would break words apart. */
+[lang="ar"] .kicker {
+  letter-spacing: 0;
+  line-height: 1.4;
+}
+
+[lang="ar"] .tracking-tight {
+  letter-spacing: 0;
+}
+
 .menu {
   appearance: none;
   width: 100%;
@@ -97,6 +107,13 @@
   color: var(--fg);
   padding: 0 2.2rem 0 0.85rem;
   font-size: 1rem;
+}
+
+[dir="rtl"] .menu {
+  background-position:
+    0.8rem 50%,
+    1.15rem 50%;
+  padding: 0 0.85rem 0 2.2rem;
 }
 
 .nav-safe {
