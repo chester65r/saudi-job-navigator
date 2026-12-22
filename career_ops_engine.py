@@ -39,7 +39,9 @@ TARGET_JOB_FAMILIES = (
 SKIP_ROLE_KEYWORDS = (
     "debt collection", "debt collector", "hotel guest services",
     "hotel front desk", "receptionist", "jewellery", "jewelry",
-    "perfume", "retail counter", "real estate broker", "real estate agent",
+    "perfume", "retail counter", "client advisor", "boutique advisor",
+    "store sales", "retail sales", "sales promoter", "cashier",
+    "real estate broker", "real estate agent",
     "call center", "call-center", "general customer service", "director",
     "vice president", "vp", "head of", "strategic enterprise ae",
     "strategic enterprise account executive", "senior ae semi-government",
@@ -61,6 +63,8 @@ PERMANENT_EXCLUDED_EMPLOYERS = {
 }
 IMMEDIATE_STOP_EMPLOYERS = {
     "foodics", "united motors group", "radisson", "accorhotel", "accor",
+    "ibis", "ibis budget", "ibis styles", "novotel", "pullman", "fairmont",
+    "sofitel", "mercure", "movenpick", "swissotel", "rixos",
     "alhalees", "sgs", "bayut", "dubizzle", "bayut | dubizzle", "sealy", "kanz",
 }
 IMMEDIATE_STOP_COMPANY_ROLES = (("hungerstation", "sales executive"),)
@@ -943,6 +947,24 @@ def _evaluate_job_and_application(
     for stopped in sorted(IMMEDIATE_STOP_EMPLOYERS, key=len, reverse=True):
         if _contains_phrase(norm_company, stopped):
             return EvaluationResult("REJECT", [f"Immediate-stop employer exclusion matched: {stopped}"])
+    candidate_company = canonical_company_name(company_name)
+    db_excluded_employers = conn.execute(
+        """SELECT name, normalized_name, is_permanently_excluded, is_immediate_stop
+           FROM employers
+           WHERE is_permanently_excluded = 1 OR is_immediate_stop = 1"""
+    ).fetchall()
+    for emp in db_excluded_employers:
+        emp_norm = emp["normalized_name"] or normalize_text(emp["name"])
+        emp_canonical = canonical_company_name(emp["name"])
+        matched_db_emp = (
+            (emp_norm and emp_norm == norm_company)
+            or (emp_canonical and candidate_company and emp_canonical == candidate_company)
+            or (emp_norm and len(emp_norm) >= 3 and _contains_phrase(norm_company, emp_norm))
+        )
+        if matched_db_emp:
+            if emp["is_permanently_excluded"]:
+                return EvaluationResult("REJECT", [f"Registered permanent employer exclusion matched: {emp['name']}"])
+            return EvaluationResult("REJECT", [f"Registered immediate-stop employer exclusion matched: {emp['name']}"])
     for stopped_company, stopped_role in IMMEDIATE_STOP_COMPANY_ROLES:
         if _contains_phrase(norm_company, stopped_company) and _contains_phrase(norm_role, stopped_role):
             return EvaluationResult("REJECT", ["Immediate-stop company/role exclusion matched"])
@@ -1049,7 +1071,7 @@ def _evaluate_job_and_application(
         if not lint_ok:
             review_reasons.extend(lint_reasons)
     if email_target is not None:
-        email_ok, email_reason = validate_email_target(email_target)
+        email_ok, email_reason = validate_email_target(email_target, conn=conn)
         if not email_ok:
             review_reasons.append(email_reason)
     if missing_mandatory_answers:
