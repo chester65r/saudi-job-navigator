@@ -366,16 +366,25 @@ class CareerOpsTestCase(unittest.TestCase):
     def test_accor_subbrands_and_retail_client_advisor_are_rejected(self):
         ibis_res = self.evaluate(company_name="IBIS BUDGET", role_title="Sales Executive")
         self.assertEqual(ibis_res.decision, "REJECT")
+        movenpick_res = self.evaluate(company_name="Mövenpick Hotel Riyadh", role_title="B2B Sales Executive")
+        self.assertEqual(movenpick_res.decision, "REJECT")
+        swissotel_res = self.evaluate(company_name="Swissôtel Makkah", role_title="Key Account Manager")
+        self.assertEqual(swissotel_res.decision, "REJECT")
         advisor_res = self.evaluate(company_name="KAZMEH", role_title="Client Advisor")
         self.assertEqual(advisor_res.decision, "REJECT")
 
     def test_db_registered_stop_list_and_permanent_exclusions_are_enforced(self):
         upsert_employer(self.conn, "Dynamic Stop Corp LLC", stop_list=True, reason="Added to stop list")
         upsert_employer(self.conn, "Dynamic Perm Blocked Co", perm_excl=True, reason="Added to perm exclude")
+        upsert_employer(self.conn, "ABC", stop_list=True, reason="Short stop-list name")
         stop_res = self.evaluate(company_name="Dynamic Stop Corp", role_title="B2B Sales Executive")
         self.assertEqual(stop_res.decision, "REJECT")
         perm_res = self.evaluate(company_name="Dynamic Perm Blocked", role_title="Key Account Manager")
         self.assertEqual(perm_res.decision, "REJECT")
+        exact_short_res = self.evaluate(company_name="ABC LLC", role_title="B2B Sales Executive")
+        self.assertEqual(exact_short_res.decision, "REJECT")
+        unrelated_res = self.evaluate(company_name="Al ABC Logistics", role_title="B2B Sales Executive")
+        self.assertEqual(unrelated_res.decision, "PATH_A_AUTO")
 
     def test_db_registered_blocked_domain_is_enforced_during_evaluation(self):
         upsert_blocked_domain(self.conn, "bounced-employer.example", "Hard bounce recorded")

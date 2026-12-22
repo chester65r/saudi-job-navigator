@@ -64,7 +64,7 @@ PERMANENT_EXCLUDED_EMPLOYERS = {
 IMMEDIATE_STOP_EMPLOYERS = {
     "foodics", "united motors group", "radisson", "accorhotel", "accor",
     "ibis", "ibis budget", "ibis styles", "novotel", "pullman", "fairmont",
-    "sofitel", "mercure", "movenpick", "swissotel", "rixos",
+    "sofitel", "mercure", "movenpick", "mövenpick", "swissotel", "swissôtel", "rixos",
     "alhalees", "sgs", "bayut", "dubizzle", "bayut | dubizzle", "sealy", "kanz",
 }
 IMMEDIATE_STOP_COMPANY_ROLES = (("hungerstation", "sales executive"),)
@@ -959,7 +959,6 @@ def _evaluate_job_and_application(
         matched_db_emp = (
             (emp_norm and emp_norm == norm_company)
             or (emp_canonical and candidate_company and emp_canonical == candidate_company)
-            or (emp_norm and len(emp_norm) >= 3 and _contains_phrase(norm_company, emp_norm))
         )
         if matched_db_emp:
             if emp["is_permanently_excluded"]:
