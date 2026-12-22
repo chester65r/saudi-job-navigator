@@ -35,10 +35,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -963,11 +965,16 @@ class MainViewModel(
         }
     }
 
-    private fun withoutTrackedJobs(jobs: List<LiveJobListing>): List<LiveJobListing> {
+    /** Applied once per search, so results do not move while the user reads them. */
+    private suspend fun withoutTrackedJobs(jobs: List<LiveJobListing>): List<LiveJobListing> {
         fun key(company: String, title: String) =
             if (company == JobSearchClient.UNNAMED_COMPANY) "" else JobScreening.duplicateKey(company, title)
 
-        val tracked = (applicationsState.value as? UiState.Success)?.data.orEmpty()
+        // Right after launch the saved applications may still be loading.
+        val saved = withTimeoutOrNull(APPLICATIONS_WAIT_MILLIS) {
+            applicationsState.first { it !is UiState.Loading }
+        }
+        val tracked = (saved as? UiState.Success)?.data.orEmpty()
         val urls = tracked.map { it.url.trim().trimEnd('/') }.filter { it.isNotEmpty() }.toSet()
         val keys = tracked.map { key(it.company, it.role) }.filter { it.isNotEmpty() }.toSet()
         return jobs.filterNot { job ->
@@ -1180,5 +1187,6 @@ class MainViewModel(
     private companion object {
         const val TAG = "MainViewModel"
         const val STOP_TIMEOUT_MILLIS = 5000L
+        const val APPLICATIONS_WAIT_MILLIS = 5_000L
     }
 }

@@ -14,6 +14,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -91,6 +92,19 @@ class MainViewModelTest {
         val model = viewModel()
         model.fetchLiveSaudiJobs()
         assertEquals(LiveJobFeedState.Success(listOf(fresh)), model.liveJobFeedState.value)
+    }
+
+    @Test
+    fun liveFeedWaitsForApplicationsStillLoading() = runTest(dispatcher) {
+        val loading = MutableSharedFlow<List<JobApplication>>()
+        every { repository.observeApplications("user-1") } returns loading
+        coEvery { search.fetchSaudiJobs(any(), any()) } returns
+            LiveJobFeedState.Success(listOf(listing("tracked", "Any", "Any")))
+        val model = viewModel()
+        model.fetchLiveSaudiJobs()
+        assertEquals(LiveJobFeedState.Loading, model.liveJobFeedState.value)
+        loading.emit(listOf(tracked))
+        assertEquals(LiveJobFeedState.Success(emptyList()), model.liveJobFeedState.value)
     }
 
     @Test

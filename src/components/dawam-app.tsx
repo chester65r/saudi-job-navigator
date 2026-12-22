@@ -971,18 +971,23 @@ function Desk({
       setEligibility(result.data);
       onNotice(t("Eligibility: {decision}", { decision: result.data.decision }));
       // The evaluation refers to this application, so it must be saved first.
-      void syncNow(workspaceId).then(() => saveCareerEvaluationFn({
-        data: {
-          application_id: app.id,
-          company: app.company || "Unspecified",
-          role: app.role,
-          location: profile.city ? `${cityName(profile.city)}, Saudi Arabia` : "Saudi Arabia",
-          decision: result.data.decision,
-          reasons: result.data.reasons,
-          expected_salary_sar: result.data.expected_salary_sar,
-          request_id: result.data.request_id,
-        },
-      })).then(() => {
+      // Another entry failing to upload must not block it; the server rejects
+      // an evaluation whose application is missing.
+      void syncNow(workspaceId).then(() => {
+        if (!isCurrentWorkspace(workspaceId)) throw new Error("The account changed");
+        return saveCareerEvaluationFn({
+          data: {
+            application_id: app.id,
+            company: app.company || "Unspecified",
+            role: app.role,
+            location: profile.city ? `${cityName(profile.city)}, Saudi Arabia` : "Saudi Arabia",
+            decision: result.data.decision,
+            reasons: result.data.reasons,
+            expected_salary_sar: result.data.expected_salary_sar,
+            request_id: result.data.request_id,
+          },
+        });
+      }).then(() => {
         if (isCurrentWorkspace(workspaceId)) {
           onNotice(t("Eligibility: {decision}; evaluation saved to your account", { decision: result.data.decision }));
         }

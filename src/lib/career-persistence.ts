@@ -85,7 +85,6 @@ export async function listCareerApplications(
   sql: Sql,
   userId: string,
   limit = 100,
-  offset = 0,
 ): Promise<CareerApplicationRecord[]> {
   const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
   return sql.query<CareerApplicationRecord>(
@@ -93,26 +92,28 @@ export async function listCareerApplications(
      FROM career_applications
      WHERE user_id = $1 AND deleted_at IS NULL
      ORDER BY updated_at DESC, id
-     LIMIT $2 OFFSET $3`,
-    [userId, safeLimit, Math.max(0, Math.trunc(offset))],
+     LIMIT $2`,
+    [userId, safeLimit],
   );
 }
 
-/** Every active application, read in pages so older rows are never missing. */
+/**
+ * Every active application. One statement reads one snapshot, so an edit or
+ * deletion made meanwhile cannot make another row disappear, as paging could.
+ */
 export async function listAllCareerApplications(
   sql: Sql,
   userId: string,
   maxRows = 2_000,
 ): Promise<CareerApplicationRecord[]> {
-  const pageSize = 200;
-  // Keyed by id: a row updated between pages may appear on two of them.
-  const rows = new Map<string, CareerApplicationRecord>();
-  for (let offset = 0; offset < maxRows; offset += pageSize) {
-    const page = await listCareerApplications(sql, userId, pageSize, offset);
-    for (const row of page) if (!rows.has(row.id)) rows.set(row.id, row);
-    if (page.length < pageSize) break;
-  }
-  return [...rows.values()];
+  return sql.query<CareerApplicationRecord>(
+    `SELECT ${APPLICATION_COLUMNS}
+     FROM career_applications
+     WHERE user_id = $1 AND deleted_at IS NULL
+     ORDER BY updated_at DESC, id
+     LIMIT $2`,
+    [userId, maxRows],
+  );
 }
 
 /** Ids deleted by this account, so other devices can drop their local copies. */
@@ -124,7 +125,11 @@ export async function listDeletedApplicationIds(sql: Sql, userId: string): Promi
   return rows.map((row) => row.id);
 }
 
-/** Erase one owned application and its evaluations, leaving only a tombstone. */
+/**
+ * Erase one owned application and its evaluations, leaving only a tombstone.
+ * The tombstone is written even when no row exists yet, so an upload that was
+ * still in flight when the user deleted it cannot bring the entry back.
+ */
 export async function deleteCareerApplication(
   sql: Sql,
   userId: string,
@@ -132,11 +137,13 @@ export async function deleteCareerApplication(
 ): Promise<void> {
   await sql.query(
     `WITH erased AS (
-       UPDATE career_applications SET
+       INSERT INTO career_applications (id, user_id, company, role, status, deleted_at)
+       VALUES ($1, $2, '', '', 'deleted', NOW())
+       ON CONFLICT (id) DO UPDATE SET
          company = '', role = '', city = '', url = '', status = 'deleted', steps = '{}'::jsonb,
          source = '', email = '', phone = '', notes = '', posted = '',
-         deleted_at = COALESCE(deleted_at, NOW()), updated_at = NOW()
-       WHERE id = $1 AND user_id = $2
+         deleted_at = COALESCE(career_applications.deleted_at, NOW()), updated_at = NOW()
+       WHERE career_applications.user_id = EXCLUDED.user_id
        RETURNING id
      )
      DELETE FROM career_evaluations

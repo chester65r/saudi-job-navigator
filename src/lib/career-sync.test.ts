@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
-import { flushWorkspace, hasUnsyncedChanges, type SyncTransport } from "./career-sync.ts";
+import { afterEach, beforeEach, it, mock } from "node:test";
+import {
+  flushWorkspace,
+  hasUnsyncedChanges,
+  keepWorkspaceSynced,
+  type SyncTransport,
+} from "./career-sync.ts";
 import { useJobStore } from "./job-store.ts";
 
 const store = () => useJobStore.getState();
@@ -214,4 +219,75 @@ it("merges the profile by age and queues one saved before cloud sync", () => {
   assert.equal(store().profile.dailyGoalTarget, 25);
   store().mergeRemoteProfile({ ...newer, updated_at: "2020-01-01T00:00:00Z", value: "{}" }, "alice");
   assert.equal(store().profile.name, "Elsewhere");
+});
+
+const settle = async () => {
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+};
+const emptyWorkspace = { applications: [], deletedIds: [], profile: null };
+
+it("retries a failed load while online, then uploads local changes", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let loads = 0;
+  let notices = 0;
+  add("Engineer");
+  const sync = keepWorkspaceSynced(
+    "alice",
+    async () => {
+      loads += 1;
+      if (loads < 3) throw new Error("server error");
+      return emptyWorkspace;
+    },
+    transport(),
+    () => (notices += 1),
+  );
+  try {
+    await settle();
+    assert.deepEqual([loads, notices, calls.length], [1, 1, 0], "nothing uploads before the load");
+    mock.timers.tick(15_000);
+    await settle();
+    assert.equal(loads, 2);
+    mock.timers.tick(15_000);
+    await settle();
+    assert.equal(loads, 2, "the second delay is longer");
+    mock.timers.tick(15_000);
+    await settle();
+    assert.deepEqual([loads, notices], [3, 1], "one outage is reported once");
+    assert.deepEqual(calls, ["save Engineer: opened: "]);
+  } finally {
+    sync.stop();
+    mock.timers.reset();
+  }
+});
+
+it("retries a failed upload without another edit, and stops when told to", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let failing = true;
+  const flaky = transport();
+  const save = flaky.saveApplication;
+  flaky.saveApplication = async (app, city) => {
+    if (failing) throw new Error("offline");
+    return save(app, city);
+  };
+  const sync = keepWorkspaceSynced("alice", async () => emptyWorkspace, flaky, () => {});
+  try {
+    await settle();
+    add("Engineer");
+    mock.timers.tick(600);
+    await settle();
+    assert.deepEqual(calls, []);
+    failing = false;
+    mock.timers.tick(15_000);
+    await settle();
+    assert.deepEqual(calls, ["save Engineer: opened: "]);
+
+    sync.stop();
+    add("Later");
+    mock.timers.tick(600_000);
+    await settle();
+    assert.equal(calls.length, 1);
+  } finally {
+    sync.stop();
+    mock.timers.reset();
+  }
 });

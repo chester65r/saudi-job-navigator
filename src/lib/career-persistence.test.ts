@@ -46,18 +46,18 @@ describe("career-persistence", () => {
     assert.deepEqual(calls[0].params.slice(8), ["Indeed", "hr@example.com", "", "Call back", ""]);
   });
 
-  it("reads every page of applications without duplicates", async () => {
-    const { sql } = makeMockSql();
-    const all = Array.from({ length: 450 }, (_, index) => ({ id: `app-${index}` }));
-    sql.query = async <T = Record<string, unknown>>(_text: string, params: unknown[] = []) =>
-      all.slice(Number(params[2]), Number(params[2]) + Number(params[1])) as T[];
-    assert.equal((await listAllCareerApplications(sql, "user-1")).length, 450);
+  it("reads every application in one consistent statement", async () => {
+    const { sql, calls } = makeMockSql();
+    await listAllCareerApplications(sql, "user-1");
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(calls[0].text, /OFFSET/);
+    assert.deepEqual(calls[0].params, ["user-1", 2_000]);
   });
 
   it("scopes deletion to the owner", async () => {
     const { sql, calls } = makeMockSql();
     await deleteCareerApplication(sql, "user-1", "app-1");
-    assert.match(calls[0].text, /WHERE id = \$1 AND user_id = \$2/);
+    assert.match(calls[0].text, /WHERE career_applications\.user_id = EXCLUDED\.user_id/);
     assert.deepEqual(calls[0].params, ["app-1", "user-1"]);
   });
 

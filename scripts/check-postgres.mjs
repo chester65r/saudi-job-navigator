@@ -498,6 +498,10 @@ try {
   await deleteCareerApplication(sql, "alice", "gone");
   assert.deepEqual(await listDeletedApplicationIds(sql, "alice"), ["gone"]);
   assert.deepEqual(await listDeletedApplicationIds(sql, "bob"), []);
+  // Deleted before its upload arrived: the late upload must not restore it.
+  await deleteCareerApplication(sql, "bob", "never-uploaded");
+  assert.deepEqual(await listDeletedApplicationIds(sql, "bob"), ["never-uploaded"]);
+  assert.deepEqual(await upsertCareerApplication(sql, application("never-uploaded", "bob", "Late")), []);
   assert.deepEqual(await upsertCareerApplication(sql, application("gone", "alice", "Revived")), []);
   assert.deepEqual(await recordCareerEvaluation(sql, evaluation("late-eval", "gone")), []);
   const [tombstone] = await sql.query("SELECT role, company, notes, url FROM career_applications WHERE id = 'gone'");

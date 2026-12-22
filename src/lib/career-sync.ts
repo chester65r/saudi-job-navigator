@@ -92,3 +92,98 @@ export function flushWorkspace(userId: string, transport: SyncTransport): Promis
   })();
   return entry.promise;
 }
+
+export type SavedWorkspace = {
+  applications: Parameters<ReturnType<typeof useJobStore.getState>["mergeRemoteApplications"]>[0];
+  deletedIds: string[];
+  profile: Parameters<ReturnType<typeof useJobStore.getState>["mergeRemoteProfile"]>[0];
+};
+
+const UPLOAD_DELAY = 600;
+const FIRST_RETRY = 15_000;
+const LONGEST_RETRY = 5 * 60_000;
+
+/** The account whose saved copy has been merged; uploads wait for this. */
+let loadedUserId: string | null = null;
+
+/** Upload pending changes now, e.g. before saving a record that refers to one. */
+export function uploadNow(userId: string | null, transport: SyncTransport): Promise<boolean> {
+  if (!userId || loadedUserId !== userId || !isCurrentWorkspace(userId)) return Promise.resolve(false);
+  return flushWorkspace(userId, transport);
+}
+
+/**
+ * Merge the account's saved workspace, then keep every later change uploaded.
+ * A failed load or upload is retried with increasing delays, and reported once
+ * per outage rather than on every attempt.
+ */
+export function keepWorkspaceSynced(
+  userId: string,
+  load: () => Promise<SavedWorkspace>,
+  transport: SyncTransport,
+  onFailure: () => void,
+): { retryNow: () => void; stop: () => void } {
+  let stopped = false;
+  let running = false;
+  let failures = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const live = () => !stopped && isCurrentWorkspace(userId);
+
+  const run = async () => {
+    if (!live() || running) return;
+    running = true;
+    let ok = true;
+    try {
+      if (loadedUserId !== userId) {
+        const saved = await load();
+        if (!live()) return;
+        const store = useJobStore.getState();
+        store.mergeRemoteApplications(saved.applications, userId, saved.deletedIds);
+        store.mergeRemoteProfile(saved.profile, userId);
+        loadedUserId = userId;
+      }
+      if (hasUnsyncedChanges()) ok = await uploadNow(userId, transport);
+    } catch {
+      ok = false;
+    } finally {
+      running = false;
+    }
+    if (!live()) return;
+    if (ok) {
+      failures = 0;
+      if (hasUnsyncedChanges()) schedule(UPLOAD_DELAY);
+      return;
+    }
+    if (failures === 0) onFailure();
+    schedule(Math.min(FIRST_RETRY * 2 ** failures, LONGEST_RETRY));
+    failures += 1;
+  };
+  const schedule = (delay: number) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => void run(), delay);
+  };
+
+  loadedUserId = null;
+  void run();
+  const unsubscribe = useJobStore.subscribe((state, previous) => {
+    if (
+      (state.applications !== previous.applications ||
+        state.deletedIds !== previous.deletedIds ||
+        state.profileUpdatedAt !== previous.profileUpdatedAt) &&
+      live() &&
+      !running &&
+      loadedUserId === userId &&
+      hasUnsyncedChanges(state)
+    ) {
+      schedule(UPLOAD_DELAY);
+    }
+  });
+  return {
+    retryNow: () => schedule(0),
+    stop: () => {
+      stopped = true;
+      clearTimeout(timer);
+      unsubscribe();
+    },
+  };
+}
