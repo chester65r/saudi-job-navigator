@@ -363,6 +363,26 @@ class CareerOpsTestCase(unittest.TestCase):
         self.assertGreaterEqual(len(errors), 2)
         self.assertTrue(lint_text_for_submission("Managed a verified portfolio.")[0])
 
+    def test_accor_subbrands_and_retail_client_advisor_are_rejected(self):
+        ibis_res = self.evaluate(company_name="IBIS BUDGET", role_title="Sales Executive")
+        self.assertEqual(ibis_res.decision, "REJECT")
+        advisor_res = self.evaluate(company_name="KAZMEH", role_title="Client Advisor")
+        self.assertEqual(advisor_res.decision, "REJECT")
+
+    def test_db_registered_stop_list_and_permanent_exclusions_are_enforced(self):
+        upsert_employer(self.conn, "Dynamic Stop Corp LLC", stop_list=True, reason="Added to stop list")
+        upsert_employer(self.conn, "Dynamic Perm Blocked Co", perm_excl=True, reason="Added to perm exclude")
+        stop_res = self.evaluate(company_name="Dynamic Stop Corp", role_title="B2B Sales Executive")
+        self.assertEqual(stop_res.decision, "REJECT")
+        perm_res = self.evaluate(company_name="Dynamic Perm Blocked", role_title="Key Account Manager")
+        self.assertEqual(perm_res.decision, "REJECT")
+
+    def test_db_registered_blocked_domain_is_enforced_during_evaluation(self):
+        upsert_blocked_domain(self.conn, "bounced-employer.example", "Hard bounce recorded")
+        res = self.evaluate(email_target="careers@bounced-employer.example")
+        self.assertEqual(res.decision, "PATH_B_REVIEW")
+        self.assertTrue(any("registered bounced-domain blocklist" in r for r in res.reasons))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
