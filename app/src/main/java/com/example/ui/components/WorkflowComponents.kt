@@ -591,6 +591,13 @@ fun LiveJobFeedSection(
                                             color = MaterialTheme.colorScheme.primary,
                                             fontWeight = FontWeight.Medium
                                         )
+                                        listing.notices.forEach { notice ->
+                                            Text(
+                                                text = "تحقق: $notice",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
                                         if (listing.descriptionSnippet.isNotBlank()) {
                                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                                 Text(
