@@ -218,6 +218,12 @@ export default defineConfig(({ command, isPreview }) => ({
       ? [
           nitro({
             preset: NITRO_PRESET,
+            // PGlite reads its WASM/data files relative to its own package. Copy
+            // the traced package into the Vercel function instead of bundling it,
+            // or the sign-in-off demo has no database.
+            ...(NITRO_PRESET === "vercel"
+              ? { traceDeps: ["@electric-sql/pglite"] }
+              : {}),
             // Auto-registers server/middleware/* (the PWA install page +
             // manifest + head-tag middleware). Nitro v3 defaults serverDir to
             // false, so removing this silently unwires /?install=1 on deploys.

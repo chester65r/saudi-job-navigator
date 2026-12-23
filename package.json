@@ -28,6 +28,7 @@
     "check:auth:ci": "node scripts/check-auth-with-dev-server.mjs",
     "check:firebase": "node scripts/check-firebase-config.mjs",
     "check:native-design": "node scripts/check-native-design.mjs",
+    "check:production-boot": "node scripts/check-production-boot.mjs",
     "check:pglite": "node scripts/check-pglite.mjs auth-off && node scripts/check-pglite.mjs auth-on",
     "check:postgres": "node scripts/check-postgres.mjs",
     "check:postgres:browser": "node scripts/check-postgres.mjs --browser",

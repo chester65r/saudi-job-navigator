@@ -61,7 +61,9 @@ import {
 } from "./preview-host";
 
 // Kick (and share) PGLite bootstrap as soon as the auth server module loads.
-void ensureDbReady();
+// A failure is logged by ../db and thrown again by the first query. Left
+// unhandled here, it would stop the whole server, sign-in notice included.
+ensureDbReady().catch(() => undefined);
 
 /**
  * Preview secret must outlive module reloads: PGLite (and its session rows) is
