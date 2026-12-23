@@ -13,6 +13,8 @@ export type AuthStatusConfig = {
   standaloneGoogleEnabled: boolean;
   explicitlyDisabled: boolean;
   databaseConfigured: boolean;
+  /** Production without a durable database: sign-in could not be stored. */
+  databaseMissing?: boolean;
 };
 
 /** Pure response mapping, exported so missing-context behavior is testable. */
@@ -24,7 +26,7 @@ export function resolveAuthStatus(
   // This endpoint is intentionally public, so it must not advertise OAuth or a
   // development fallback without a validated inbound request origin.
   const authOriginAllowed = request !== null && isOriginAllowed(request);
-  const providers: GrokProvider[] = !authOriginAllowed
+  const providers: GrokProvider[] = !authOriginAllowed || config.databaseMissing
     ? []
     : config.grokOAuthEnabled
       ? [...GROK_PROVIDERS]
@@ -32,7 +34,7 @@ export function resolveAuthStatus(
         ? [GOOGLE_PROVIDER]
         : [];
   return {
-    configured: authOriginAllowed && config.authConfigured,
+    configured: authOriginAllowed && config.authConfigured && !config.databaseMissing,
     providers,
     explicitlyDisabled: config.explicitlyDisabled,
     devFallbackAllowed:
@@ -46,10 +48,12 @@ async function authStatusHandler() {
     { authConfigured, grokOAuthEnabled, standaloneGoogleEnabled },
     { tryGetRequestContext },
     { allowedAuthRequestOrigin },
+    { databaseMissing },
   ] = await Promise.all([
     import("./server"),
     import("./request-context.server"),
     import("./request-host.server"),
+    import("../db"),
   ]);
   return resolveAuthStatus(
     tryGetRequestContext(),
@@ -59,6 +63,7 @@ async function authStatusHandler() {
       standaloneGoogleEnabled,
       explicitlyDisabled: process.env.VITE_AUTH_ENABLED?.trim() === "false",
       databaseConfigured: Boolean(process.env.DATABASE_URL?.trim()),
+      databaseMissing,
     },
     (request) => allowedAuthRequestOrigin(request) !== null,
   );

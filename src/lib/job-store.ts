@@ -29,6 +29,8 @@ export type JobApplication = {
   steps: ApplySteps;
   createdAt: number;
   updatedAt: number;
+  /** `updatedAt` of the copy last confirmed by the account; 0 when never saved. */
+  syncedAt: number;
 };
 
 export type Profile = {
@@ -81,6 +83,10 @@ type Persisted = {
   liveJobs: LiveJob[];
   liveJobsAt: number;
   learned: LearnedAnswer[];
+  /** Deleted here, not yet confirmed by the account. */
+  deletedIds: string[];
+  profileUpdatedAt: number;
+  profileSyncedAt: number;
 };
 
 const KEY_PREFIX = "dawam.v1";
@@ -117,7 +123,51 @@ function defaultPersisted(): Persisted {
     liveJobs: [],
     liveJobsAt: 0,
     learned: [],
+    deletedIds: [],
+    profileUpdatedAt: 0,
+    profileSyncedAt: 0,
   };
+}
+
+function cleanProfile(profile: Partial<Profile>): Profile {
+  const linkedin = clean(profile.linkedin, 1000);
+  return {
+    name: clean(profile.name, 100),
+    phone: clean(profile.phone, 60),
+    email: clean(profile.email, 200),
+    linkedin: linkedin ? safeExternalUrl(linkedin) : "",
+    city: clean(profile.city, 100) || defaultProfile.city,
+    cvSummary: clean(profile.cvSummary, 3000),
+    dailyGoalTarget: Math.min(25, Math.max(1, Math.trunc(Number(profile.dailyGoalTarget)) || 5)),
+    recommendationLang:
+      profile.recommendationLang === "ar" || profile.recommendationLang === "en"
+        ? profile.recommendationLang
+        : "bilingual",
+    customRoles: Array.isArray(profile.customRoles)
+      ? [
+          ...new Set(
+            profile.customRoles
+              .filter((role) => typeof role === "string")
+              .map((role) => clean(role, 60))
+              .filter(Boolean),
+          ),
+        ].slice(0, 25)
+      : [],
+  };
+}
+
+/** Later than the previous edit even if this device's clock runs behind. */
+function nextStamp(previous: number): number {
+  return Math.max(Date.now(), previous + 1);
+}
+
+function parseTime(value: unknown): number {
+  const time = value instanceof Date
+    ? value.getTime()
+    : typeof value === "string" || typeof value === "number"
+      ? new Date(value).getTime()
+      : Number.NaN;
+  return Number.isFinite(time) ? time : 0;
 }
 
 type Draft = {
@@ -149,7 +199,7 @@ type State = Persisted & {
   setLiveJobs: (jobs: LiveJob[]) => void;
   rememberAnswer: (question: string, answer: string) => void;
   addApplication: (draft: Draft) => "added" | "duplicate" | "invalid";
-  updateApplication: (id: string, patch: Partial<Omit<JobApplication, "id" | "createdAt">>) => void;
+  updateApplication: (id: string, patch: Partial<Omit<JobApplication, "id" | "createdAt" | "updatedAt" | "syncedAt">>) => void;
   removeApplication: (id: string) => void;
   mergeRemoteApplications: (
     remote: Array<{
@@ -160,11 +210,25 @@ type State = Persisted & {
       url: string;
       status: string;
       steps: Record<string, boolean>;
+      source?: string;
+      email?: string;
+      phone?: string;
+      notes?: string;
+      posted?: string;
       created_at?: string;
       updated_at?: string;
     }>,
     expectedUserId: string,
+    deletedIds?: string[],
   ) => void;
+  mergeRemoteProfile: (
+    remote: { value: string; updated_at: string } | null,
+    expectedUserId: string,
+  ) => void;
+  /** Record a confirmed save, unless the item was edited again meanwhile. */
+  markApplicationSynced: (id: string, sentAt: number, savedAt: string | undefined) => void;
+  markDeletionSynced: (id: string) => void;
+  markProfileSynced: (sentAt: number, savedAt: string | undefined) => void;
 };
 
 function snapshot(state: State): Persisted {
@@ -180,6 +244,9 @@ function snapshot(state: State): Persisted {
     liveJobs: state.liveJobs,
     liveJobsAt: state.liveJobsAt,
     learned: state.learned,
+    deletedIds: state.deletedIds,
+    profileUpdatedAt: state.profileUpdatedAt,
+    profileSyncedAt: state.profileSyncedAt,
   };
 }
 
@@ -226,6 +293,7 @@ function normalizeApp(app: JobApplication): JobApplication {
     steps,
     createdAt: Number.isFinite(app.createdAt) ? Number(app.createdAt) : Date.now(),
     updatedAt: Number.isFinite(app.updatedAt) ? Number(app.updatedAt) : Date.now(),
+    syncedAt: Number.isFinite(app.syncedAt) ? Number(app.syncedAt) : 0,
   };
 }
 
@@ -362,6 +430,11 @@ export const useJobStore = create<State>((set, get) => ({
               answer: String(item.answer).slice(0, 500),
             }))
         : [],
+      deletedIds: Array.isArray(stored.deletedIds)
+        ? stored.deletedIds.filter((id) => typeof id === "string" && id)
+        : [],
+      profileUpdatedAt: Number(stored.profileUpdatedAt) || 0,
+      profileSyncedAt: Number(stored.profileSyncedAt) || 0,
       activeUserId: cleanUserId,
       hydrated: true,
     });
@@ -392,6 +465,7 @@ export const useJobStore = create<State>((set, get) => ({
           ? state.profile.customRoles
           : [...state.profile.customRoles, clean],
       },
+      profileUpdatedAt: nextStamp(state.profileUpdatedAt),
       selectedRoles: state.selectedRoles.includes(clean)
         ? state.selectedRoles
         : [...state.selectedRoles, clean],
@@ -445,26 +519,10 @@ export const useJobStore = create<State>((set, get) => ({
     save(get());
   },
   saveProfile: (profile) => {
-    set({
-      profile: {
-        name: clean(profile.name, 100),
-        phone: clean(profile.phone, 60),
-        email: clean(profile.email, 200),
-        linkedin: profile.linkedin.trim() ? safeExternalUrl(profile.linkedin) : "",
-        city: clean(profile.city, 100) || defaultProfile.city,
-        cvSummary: clean(profile.cvSummary, 3000),
-        dailyGoalTarget: Math.min(
-          25,
-          Math.max(1, Math.trunc(Number(profile.dailyGoalTarget)) || 5),
-        ),
-        recommendationLang: ["bilingual", "ar", "en"].includes(profile.recommendationLang)
-          ? profile.recommendationLang
-          : "bilingual",
-        customRoles: Array.isArray(profile.customRoles)
-          ? [...new Set(profile.customRoles.map((role) => clean(role, 60)).filter(Boolean))].slice(0, 25)
-          : [],
-      },
-    });
+    set((state) => ({
+      profile: cleanProfile(profile),
+      profileUpdatedAt: nextStamp(state.profileUpdatedAt),
+    }));
     save(get());
   },
   addApplication: (draft) => {
@@ -488,6 +546,7 @@ export const useJobStore = create<State>((set, get) => ({
       steps: { ...emptySteps(), ...draft.steps },
       createdAt: now,
       updatedAt: now,
+      syncedAt: 0,
     };
     set((state) => ({ applications: [application, ...state.applications] }));
     save(get());
@@ -512,19 +571,72 @@ export const useJobStore = create<State>((set, get) => ({
     }
     set((state) => ({
       applications: state.applications.map((app) =>
-        app.id === id ? { ...app, ...cleaned, updatedAt: Date.now() } : app,
+        app.id === id ? { ...app, ...cleaned, updatedAt: nextStamp(app.updatedAt) } : app,
       ),
     }));
     save(get());
   },
   removeApplication: (id) => {
-    set((state) => ({ applications: state.applications.filter((app) => app.id !== id) }));
+    set((state) => ({
+      applications: state.applications.filter((app) => app.id !== id),
+      deletedIds: [...state.deletedIds.filter((item) => item !== id), id],
+    }));
     save(get());
   },
-  mergeRemoteApplications: (remote, expectedUserId) => {
+  markApplicationSynced: (id, sentAt, savedAt) => {
+    const saved = parseTime(savedAt) || sentAt;
+    set((state) => ({
+      applications: state.applications.map((app) =>
+        app.id === id && app.updatedAt === sentAt
+          ? { ...app, updatedAt: saved, syncedAt: saved }
+          : app,
+      ),
+    }));
+    save(get());
+  },
+  markDeletionSynced: (id) => {
+    set((state) => ({ deletedIds: state.deletedIds.filter((item) => item !== id) }));
+    save(get());
+  },
+  markProfileSynced: (sentAt, savedAt) => {
+    if (get().profileUpdatedAt !== sentAt) return;
+    const saved = parseTime(savedAt) || sentAt;
+    set({ profileUpdatedAt: saved, profileSyncedAt: saved });
+    save(get());
+  },
+  mergeRemoteProfile: (remote, expectedUserId) => {
+    if (!isCurrentWorkspace(expectedUserId)) return;
+    if (!remote) {
+      // A profile saved before cloud sync existed has no timestamp; queue it.
+      const { profile, profileUpdatedAt } = get();
+      const filled = [profile.name, profile.phone, profile.email, profile.linkedin, profile.cvSummary]
+        .some(Boolean);
+      if (filled && !profileUpdatedAt) {
+        set({ profileUpdatedAt: Date.now() });
+        save(get());
+      }
+      return;
+    }
+    const updated = parseTime(remote.updated_at);
+    if (updated <= get().profileUpdatedAt) return;
+    let value: unknown;
+    try {
+      value = JSON.parse(remote.value);
+    } catch {
+      return;
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    set({
+      profile: cleanProfile(value as Partial<Profile>),
+      profileUpdatedAt: updated,
+      profileSyncedAt: updated,
+    });
+    save(get());
+  },
+  mergeRemoteApplications: (remote, expectedUserId, deletedIds = []) => {
     if (
       !Array.isArray(remote) ||
-      remote.length === 0 ||
+      (remote.length === 0 && deletedIds.length === 0) ||
       !isCurrentWorkspace(expectedUserId)
     ) {
       return;
@@ -533,57 +645,70 @@ export const useJobStore = create<State>((set, get) => ({
       // The request may have started under another account. Check again at the
       // commit boundary, not only when its promise was created.
       if (!state.hydrated || state.activeUserId !== expectedUserId) return {};
-      const next = [...state.applications];
+      const erased = new Set(deletedIds);
+      const pendingDeletion = new Set(state.deletedIds);
+      const remoteIds = new Set(remote.map((item) => item?.id));
+      const next = state.applications.filter((app) => !erased.has(app.id));
       for (const item of remote) {
         if (
           !item ||
           typeof item !== "object" ||
           !clean(item.id, 128) ||
+          pendingDeletion.has(item.id) ||
           (item.user_id != null && item.user_id !== expectedUserId)
         ) {
           continue;
         }
-        const parseTime = (value: unknown) => {
-          const time = value instanceof Date
-            ? value.getTime()
-            : typeof value === "string" || typeof value === "number"
-              ? new Date(value).getTime()
-              : Number.NaN;
-          return Number.isFinite(time) ? time : 0;
-        };
         const remoteUpdated = parseTime(item.updated_at);
         const remoteCreated = parseTime(item.created_at) || remoteUpdated || Date.now();
         const normalized = normalizeApp({
           id: item.id,
           role: item.role,
-          source: "Synced",
+          source: item.source || "Synced",
           company: item.company,
           url: item.url,
-          email: "",
-          phone: "",
+          email: item.email ?? "",
+          phone: item.phone ?? "",
           status: item.status as AppStatus,
-          notes: "",
-          posted: "",
+          notes: item.notes ?? "",
+          posted: item.posted ?? "",
           steps: item.steps as ApplySteps,
           createdAt: remoteCreated,
-          updatedAt: remoteUpdated || Date.now(),
+          updatedAt: remoteUpdated || remoteCreated,
+          syncedAt: remoteUpdated || remoteCreated,
         });
         // Empty URLs are valid manual entries; a non-empty unsafe URL is not.
         if (!normalized.role || (item.url && !normalized.url)) continue;
-        const idx = next.findIndex(
-          (app) => app.id === normalized.id || (normalized.url && app.url === normalized.url),
-        );
+        let idx = next.findIndex((app) => app.id === normalized.id);
+        if (idx === -1 && normalized.url) {
+          // The same listing was opened on two devices before either synced.
+          // Keep one entry under the account's id.
+          idx = next.findIndex(
+            (app) => app.url === normalized.url && !app.syncedAt && !remoteIds.has(app.id),
+          );
+          if (idx !== -1) next[idx] = { ...next[idx], id: normalized.id };
+        }
         if (idx === -1) {
           next.push(normalized);
         } else if (remoteUpdated > next[idx].updatedAt) {
           next[idx] = {
-            ...next[idx],
-            role: normalized.role,
-            company: normalized.company,
-            status: normalized.status,
-            steps: normalized.steps,
-            updatedAt: remoteUpdated,
+            ...normalized,
+            createdAt: next[idx].createdAt,
+            // Rows saved before the account kept these fields have no source.
+            // Keep this device's values and leave the entry queued for upload.
+            ...(item.source
+              ? {}
+              : {
+                  source: next[idx].source,
+                  email: next[idx].email,
+                  phone: next[idx].phone,
+                  notes: next[idx].notes,
+                  posted: next[idx].posted,
+                  syncedAt: 0,
+                }),
           };
+        } else if (remoteUpdated === next[idx].updatedAt) {
+          next[idx] = { ...next[idx], syncedAt: remoteUpdated };
         }
       }
       next.sort((a, b) => b.updatedAt - a.updatedAt);

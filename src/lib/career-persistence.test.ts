@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Sql } from "./db.ts";
 import {
+  deleteCareerApplication,
+  listAllCareerApplications,
   listCareerApplications,
   recordCareerEvaluation,
   upsertCareerApplication,
@@ -29,12 +31,34 @@ describe("career-persistence", () => {
       url: "https://example.com/job/1",
       status: "saved",
       steps: { letter: true },
+      source: "Indeed",
+      email: "hr@example.com",
+      phone: "",
+      notes: "Call back",
+      posted: "",
     });
     assert.equal(calls.length, 1);
     assert.match(calls[0].text, /INSERT INTO career_applications/);
     assert.match(calls[0].text, /WHERE career_applications\.user_id = EXCLUDED\.user_id/);
     assert.equal(calls[0].params[1], "user-1");
     assert.equal(calls[0].params[7], '{"letter":true}');
+    assert.match(calls[0].text, /deleted_at IS NULL/, "a deleted row must not be revived");
+    assert.deepEqual(calls[0].params.slice(8), ["Indeed", "hr@example.com", "", "Call back", ""]);
+  });
+
+  it("reads every application in one consistent statement", async () => {
+    const { sql, calls } = makeMockSql();
+    await listAllCareerApplications(sql, "user-1");
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(calls[0].text, /OFFSET/);
+    assert.deepEqual(calls[0].params, ["user-1", 2_000]);
+  });
+
+  it("scopes deletion to the owner", async () => {
+    const { sql, calls } = makeMockSql();
+    await deleteCareerApplication(sql, "user-1", "app-1");
+    assert.match(calls[0].text, /WHERE career_applications\.user_id = EXCLUDED\.user_id/);
+    assert.deepEqual(calls[0].params, ["app-1", "user-1"]);
   });
 
   it("clamps listCareerApplications limit between 1 and 200", async () => {

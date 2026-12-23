@@ -145,7 +145,7 @@ Do not respond to App Check failures by opening Firestore rules or disabling aut
 
 1. Confirm the Preview environment values are saved and the real config passes `npm run check:firebase`.
 2. Request a new preview build **without** `ALLOW_PLACEHOLDER_FIREBASE`.
-3. Confirm build metadata says a real Firebase mode, version `1.2.0` (`versionCode 3`) or later, and stable preview signing.
+3. Confirm build metadata says a real Firebase mode, version `1.3.0` (`versionCode 4`) or later, and stable preview signing.
 4. Register the reported SHA-1 if it differs from the fingerprint already registered; investigation is required if it changes unexpectedly between builds.
 5. Download the APK through the Vercel-login route and independently compare its SHA-256 with the published `.sha256` file:
 

@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.domain.JobScreening
 import com.example.domain.WebUrlValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -20,7 +21,9 @@ data class LiveJobListing(
     val applyUrl: String,
     val employerEmail: String,
     val descriptionSnippet: String,
-    val postedAt: String
+    val postedAt: String,
+    /** Things in the listing the user should check before applying. */
+    val notices: List<String> = emptyList()
 )
 
 sealed interface LiveJobFeedState {
@@ -106,13 +109,16 @@ class JobSearchClient(
                         ) ?: return@mapNotNull null
                         if (title.isEmpty()) return@mapNotNull null
 
-                        val company = item.optString("employer_name").trim().take(160).ifBlank { "شركة في السعودية" }
-                        val city = listOf(
-                            item.optString("job_city").trim().take(80),
-                            item.optString("job_country").trim().take(80)
-                        ).filter { it.isNotEmpty() }.joinToString("، ").ifBlank { "السعودية" }
+                        val company = item.optString("employer_name").trim().take(160).ifBlank { UNNAMED_COMPANY }
+                        val country = item.optString("job_country").trim().take(80)
+                        val location = listOf(item.optString("job_city").trim().take(80), country)
+                            .filter { it.isNotEmpty() }
+                            .joinToString("، ")
+                        val city = location.ifBlank { "السعودية" }
 
                         val fullDescription = item.optString("job_description").trim().take(20_000)
+                        val screening = JobScreening.screen(title, fullDescription, location, country)
+                        if (screening.isOutsideSaudi) return@mapNotNull null
                         val emailMatch = EMAIL_REGEX.find(fullDescription)?.value?.take(200).orEmpty()
                         val snippet = fullDescription.replace(Regex("\\s+"), " ").take(220)
                         val postedAt = item.optString("job_posted_at_datetime_utc")
@@ -127,7 +133,8 @@ class JobSearchClient(
                             applyUrl = applyUrl,
                             employerEmail = emailMatch,
                             descriptionSnippet = snippet,
-                            postedAt = postedAt
+                            postedAt = postedAt,
+                            notices = screening.notices
                         )
                     }.take(12).toList()
                 }
@@ -146,6 +153,8 @@ class JobSearchClient(
     }
 
     internal companion object {
+        /** Shown when the listing names no employer; never identifies one. */
+        const val UNNAMED_COMPANY = "شركة في السعودية"
         private const val MAX_RESPONSE_BYTES = 1_000_000
         val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
 

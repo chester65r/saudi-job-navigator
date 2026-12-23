@@ -301,6 +301,8 @@ async function restart() {
     cwd: ROOT,
     detached: true,
     stdio: ["ignore", log, log],
+    // The built-output preview is a throwaway QA run, never a deployment.
+    env: { ...process.env, DAWAM_ALLOW_EPHEMERAL_DB: "true" },
   });
   child.unref();
   writeFileSync(PID_FILE, `${child.pid}\n`);

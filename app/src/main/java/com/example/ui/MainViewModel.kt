@@ -20,6 +20,7 @@ import com.example.data.UserProfileDoc
 import com.example.domain.ApplicationNudge
 import com.example.domain.DailyGoalProgress
 import com.example.domain.JobNavigatorCatalog
+import com.example.domain.JobScreening
 import com.example.domain.NudgeEvaluator
 import com.example.domain.PipelineInsights
 import com.example.domain.RecommendationLanguage
@@ -34,10 +35,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -950,10 +953,32 @@ class MainViewModel(
         liveFeedJob?.cancel()
         liveFeedJob = viewModelScope.launch {
             _liveJobFeedState.value = LiveJobFeedState.Loading
-            _liveJobFeedState.value = jobSearchClient.fetchSaudiJobs(
+            val fetched = jobSearchClient.fetchSaudiJobs(
                 roles = searchConfig.value.selectedRoles,
                 cityId = searchConfig.value.selectedCityId
             )
+            _liveJobFeedState.value = if (fetched is LiveJobFeedState.Success) {
+                LiveJobFeedState.Success(withoutTrackedJobs(fetched.jobs))
+            } else {
+                fetched
+            }
+        }
+    }
+
+    /** Applied once per search, so results do not move while the user reads them. */
+    private suspend fun withoutTrackedJobs(jobs: List<LiveJobListing>): List<LiveJobListing> {
+        fun key(company: String, title: String) =
+            if (company == JobSearchClient.UNNAMED_COMPANY) "" else JobScreening.duplicateKey(company, title)
+
+        // Right after launch the saved applications may still be loading.
+        val saved = withTimeoutOrNull(APPLICATIONS_WAIT_MILLIS) {
+            applicationsState.first { it !is UiState.Loading }
+        }
+        val tracked = (saved as? UiState.Success)?.data.orEmpty()
+        val urls = tracked.map { it.url.trim().trimEnd('/') }.filter { it.isNotEmpty() }.toSet()
+        val keys = tracked.map { key(it.company, it.role) }.filter { it.isNotEmpty() }.toSet()
+        return jobs.filterNot { job ->
+            job.applyUrl.trim().trimEnd('/') in urls || key(job.company, job.title) in keys
         }
     }
 
@@ -1162,5 +1187,6 @@ class MainViewModel(
     private companion object {
         const val TAG = "MainViewModel"
         const val STOP_TIMEOUT_MILLIS = 5000L
+        const val APPLICATIONS_WAIT_MILLIS = 5_000L
     }
 }

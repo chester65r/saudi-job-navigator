@@ -83,6 +83,8 @@ Dummy provider values are useful only for testing URL generation; they do not ve
 
 The Python Career Operations Engine and local ingestion pipeline are deterministic screening and record-keeping components; they do not submit applications or contact employers. `PATH_A_AUTO` means eligibility checks passed only. Every external action still requires explicit user approval and a separate confirmation record.
 
+Target roles, excluded employers, blocked domains and claim checks are personal, so they are not in this repository. Copy `career_ops_policy.example.json` to a private location, fill it in, and set `CAREER_OPS_POLICY_PATH` to it. Without a policy the engine still runs, but it never returns `PATH_A_AUTO`; an unreadable or misspelled policy is an error rather than being ignored.
+
 Run the regression suite with:
 
 ```bash
@@ -168,6 +170,8 @@ The Android application prepares content and opens the official application dest
 ### تقييم Career Operations (تجريبي، غير مربوط بواجهة التطبيق)
 
 محرك Career Operations بلغة Python ومسار الاستيعاب المحلي مكوّنات حتمية للفرز وحفظ السجلات؛ فهي لا تقدّم الطلبات ولا تتصل بأصحاب العمل. `PATH_A_AUTO` تعني فقط أن فحوصات الأهلية قد نجحت. وكل إجراء خارجي ما زال يتطلب موافقة صريحة من المستخدم وسجل تأكيد منفصلًا.
+
+قوائم المسميات المستهدفة وأصحاب العمل المستبعدين والنطاقات المحظورة شخصية، لذلك ليست في هذا المستودع. انسخ `career_ops_policy.example.json` إلى مكان خاص واملأه، ثم اضبط `CAREER_OPS_POLICY_PATH` على مساره. بدون هذا الملف لا يعيد المحرك `PATH_A_AUTO` أبدًا.
 
 شغّل حزمة اختبارات الانحدار بالأمر:
 

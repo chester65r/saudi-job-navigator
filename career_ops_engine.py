@@ -31,22 +31,6 @@ MAX_JOB_URL_LENGTH = 2_048
 MAX_CV_BYTES = 50 * 1024 * 1024
 LATEST_SCHEMA_VERSION = 2
 
-TARGET_JOB_FAMILIES = (
-    "b2b sales", "business development", "account manager",
-    "key account manager", "sales executive", "sales consultant",
-    "customer success", "commercial", "partnerships",
-)
-SKIP_ROLE_KEYWORDS = (
-    "debt collection", "debt collector", "hotel guest services",
-    "hotel front desk", "receptionist", "jewellery", "jewelry",
-    "perfume", "retail counter", "client advisor", "boutique advisor",
-    "store sales", "retail sales", "sales promoter", "cashier",
-    "real estate broker", "real estate agent",
-    "call center", "call-center", "general customer service", "director",
-    "vice president", "vp", "head of", "strategic enterprise ae",
-    "strategic enterprise account executive", "senior ae semi-government",
-    "senior account executive semi-government",
-)
 HARD_EXCLUSION_PATTERNS = (
     r"\b(?:female|women)[- ]only\b",
     r"\bfor women only\b",
@@ -56,30 +40,84 @@ HARD_EXCLUSION_PATTERNS = (
     r"\blocal nationals? only\b",
     r"للنساء فقط|للإناث فقط|للسعوديين فقط|للسعوديات فقط|سعودي الجنسية فقط",
 )
-PERMANENT_EXCLUDED_EMPLOYERS = {
-    "datadog", "olayan", "koinz", "gartner", "aleph", "palo alto",
-    "palo alto networks", "rackspace", "alnafitha", "infobip", "trend micro",
-    "hpe", "hewlett packard enterprise", "cisco", "alkaffary", "naukrigulf",
-}
-IMMEDIATE_STOP_EMPLOYERS = {
-    "foodics", "united motors group", "radisson", "accorhotel", "accor",
-    "ibis", "ibis budget", "ibis styles", "novotel", "pullman", "fairmont",
-    "sofitel", "mercure", "movenpick", "mövenpick", "swissotel", "swissôtel", "rixos",
-    "alhalees", "sgs", "bayut", "dubizzle", "bayut | dubizzle", "sealy", "kanz",
-}
-IMMEDIATE_STOP_COMPANY_ROLES = (("hungerstation", "sales executive"),)
-IMMEDIATE_STOP_ORACLE_IDS = {"1053", "1055", "1056", "1256", "1432"}
-BOUNCED_DOMAINS = {"axtellaglobal.com", "voxerauto.com", "mirnah.com", "atllogistics.ai"}
-PROHIBITED_CLAIM_PATTERNS = (
-    (r"55\+\s*branches", "Prohibited unsupported claim: 55+ branches"),
-    (r"22%\s*(?:noon\s*)?(?:conversion|improvement)", "Prohibited unsupported claim: 22% conversion improvement"),
-    (r"30%\s*(?:reduction|faster)\s*(?:in\s*)?closing", "Prohibited unsupported claim: 30% reduction in closing time"),
-    (r"(?:two|2)\s*years?\s*(?:of\s*)?kam\s*experience\s*(?:in\s*)?it\s*distribution", "Prohibited unsupported claim: KAM experience in IT distribution"),
-    (r"18%\s*(?:above|over)\s*target\s*(?:in\s*)?90\s*days", "Prohibited unsupported claim: 18% above target in 90 days"),
-)
 PLACEHOLDER_PATTERNS = (
     r"\[insert[^\]]*\]", r"\[tbd\]", r"\[xx\]%?", r"\{\{[^}]+\}\}", r"<insert[^>]*>",
 )
+
+
+@dataclass(frozen=True)
+class ScreeningPolicy:
+    """One candidate's private screening rules. Never commit real values."""
+
+    configured: bool = False
+    target_job_families: Tuple[str, ...] = ()
+    skip_role_keywords: Tuple[str, ...] = ()
+    permanent_excluded_employers: Tuple[str, ...] = ()
+    immediate_stop_employers: Tuple[str, ...] = ()
+    immediate_stop_company_roles: Tuple[Tuple[str, str], ...] = ()
+    immediate_stop_oracle_ids: Tuple[str, ...] = ()
+    bounced_domains: Tuple[str, ...] = ()
+    prohibited_claim_patterns: Tuple[Tuple[str, str], ...] = ()
+
+
+_POLICY_PAIR_FIELDS = {"immediate_stop_company_roles", "prohibited_claim_patterns"}
+_active_policy: Optional[ScreeningPolicy] = None
+
+
+def parse_policy(raw: Any) -> ScreeningPolicy:
+    """Validate policy JSON strictly: a typo must not silently drop an exclusion."""
+    if not isinstance(raw, Mapping):
+        raise ValueError("Screening policy must be a JSON object")
+    allowed = set(ScreeningPolicy.__dataclass_fields__) - {"configured"}
+    unknown = set(raw) - allowed
+    if unknown:
+        raise ValueError(f"Screening policy has unknown fields: {', '.join(sorted(map(str, unknown)))}")
+    values: dict[str, Any] = {}
+    for field in allowed:
+        items = raw.get(field, [])
+        if not isinstance(items, list):
+            raise ValueError(f"Screening policy field {field} must be a list")
+        if field in _POLICY_PAIR_FIELDS:
+            if any(
+                not isinstance(item, list) or len(item) != 2
+                or any(not isinstance(part, str) or not part.strip() for part in item)
+                for item in items
+            ):
+                raise ValueError(f"Screening policy field {field} must contain pairs of text")
+            values[field] = tuple((item[0], item[1]) for item in items)
+        else:
+            if any(not isinstance(item, str) or not item.strip() for item in items):
+                raise ValueError(f"Screening policy field {field} must contain non-empty text")
+            values[field] = tuple(item.strip() for item in items)
+    for pattern, _message in values["prohibited_claim_patterns"]:
+        try:
+            re.compile(pattern)
+        except re.error as error:
+            raise ValueError("Screening policy contains an invalid claim pattern") from error
+    values["bounced_domains"] = tuple(domain.casefold() for domain in values["bounced_domains"])
+    return ScreeningPolicy(configured=True, **values)
+
+
+def set_policy(policy: Optional[ScreeningPolicy]) -> None:
+    """Install a policy; ``None`` makes the next read reload it from the environment."""
+    global _active_policy
+    _active_policy = policy
+
+
+def get_policy() -> ScreeningPolicy:
+    """Return the policy at ``CAREER_OPS_POLICY_PATH``, or an unconfigured one.
+
+    Without a policy, listings are never Path A eligible (see evaluation below).
+    """
+    global _active_policy
+    if _active_policy is None:
+        path = os.environ.get("CAREER_OPS_POLICY_PATH", "").strip()
+        _active_policy = (
+            parse_policy(json.loads(Path(path).expanduser().read_text(encoding="utf-8")))
+            if path else ScreeningPolicy()
+        )
+    return _active_policy
+
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS candidate_profile (
@@ -339,7 +377,7 @@ def validate_email_target(email_addr: str, conn: Optional[sqlite3.Connection] = 
         return False, "Invalid email syntax"
     if local_part.casefold() in {"info", "noreply", "no-reply", "support", "contact"}:
         return False, "Generic/non-hiring mailbox is blocked"
-    if any(domain == blocked or domain.endswith("." + blocked) for blocked in BOUNCED_DOMAINS):
+    if any(domain == blocked or domain.endswith("." + blocked) for blocked in get_policy().bounced_domains):
         return False, "Email domain is on the local bounced-domain blocklist"
     if conn is not None:
         row = conn.execute(
@@ -534,7 +572,7 @@ def lint_text_for_submission(text: str) -> Tuple[bool, list[str]]:
     if not isinstance(text, str) or len(text) > MAX_TEXT_LENGTH:
         return False, [f"Submission text must be text no longer than {MAX_TEXT_LENGTH} characters"]
     errors: list[str] = []
-    for pattern, message in PROHIBITED_CLAIM_PATTERNS:
+    for pattern, message in get_policy().prohibited_claim_patterns:
         if re.search(pattern, text, flags=re.IGNORECASE):
             errors.append(message)
     for pattern in PLACEHOLDER_PATTERNS:
@@ -770,20 +808,41 @@ def _local_today(now: Optional[datetime] = None) -> date:
 
 
 def count_submissions_on_riyadh_date(conn: sqlite3.Connection, local_day: date) -> int:
-    """Count verified submissions and active reservations by Riyadh calendar date."""
+    """Count actual submissions on their confirmation date and active reservations on reservation date."""
     count = 0
-    rows = conn.execute("SELECT id, status, submitted_at FROM applications WHERE submitted_at IS NOT NULL").fetchall()
-    slotted_ids = {row["application_id"] for row in conn.execute("SELECT application_id FROM application_submission_slots WHERE status='SUBMITTED'")}
+    rows = conn.execute(
+        "SELECT id, submitted_at FROM applications WHERE submitted_at IS NOT NULL"
+    ).fetchall()
+    slotted_ids = {
+        row["application_id"]
+        for row in conn.execute(
+            "SELECT application_id FROM application_submission_slots WHERE status='SUBMITTED'"
+        )
+    }
     for row in rows:
         if row["id"] in slotted_ids:
             continue
         moment = _as_aware_datetime(row["submitted_at"])
         if moment and moment.astimezone(RIYADH).date() == local_day:
             count += 1
-    count += int(conn.execute(
-        "SELECT COUNT(*) FROM application_submission_slots WHERE local_date=? AND status IN ('RESERVED','SUBMITTED')",
-        (local_day.isoformat(),),
-    ).fetchone()[0])
+
+    slots = conn.execute(
+        """SELECT application_id, local_date, status, submitted_at
+           FROM application_submission_slots
+           WHERE status IN ('RESERVED','SUBMITTED')"""
+    ).fetchall()
+    for slot in slots:
+        if slot["status"] == "RESERVED":
+            if slot["local_date"] == local_day.isoformat():
+                count += 1
+            continue
+        # Confirmed submissions count on the actual confirmation date, not the
+        # earlier reservation date. Missing/malformed timestamps are conservatively
+        # counted on the reservation date so they cannot create extra capacity.
+        moment = _as_aware_datetime(slot["submitted_at"])
+        slot_day = moment.astimezone(RIYADH).date() if moment else None
+        if slot_day == local_day or (slot_day is None and slot["local_date"] == local_day.isoformat()):
+            count += 1
     return count
 
 
@@ -817,10 +876,20 @@ def reserve_submission_slot(
                 return True, "Existing reservation returned idempotently"
             conn.rollback()
             return False, "Idempotency key is already bound to another or closed reservation"
-        app = conn.execute("SELECT status FROM applications WHERE id=?", (application_id,)).fetchone()
+        app = conn.execute(
+            "SELECT status, submitted_at, confirmation_evidence FROM applications WHERE id=?",
+            (application_id,),
+        ).fetchone()
         if not app:
             conn.rollback()
             return False, "Application record does not exist"
+        if (
+            str(app["status"] or "").upper() in {"SUBMITTED", "CONFIRMED", "INTERVIEW", "REJECTED"}
+            or app["submitted_at"] is not None
+            or app["confirmation_evidence"]
+        ):
+            conn.rollback()
+            return False, "This application already has a recorded submission or terminal outcome"
         prior = conn.execute("SELECT status FROM application_submission_slots WHERE application_id=? AND status IN ('RESERVED','SUBMITTED')", (application_id,)).fetchone()
         if prior:
             conn.rollback()
@@ -941,10 +1010,10 @@ def _evaluate_job_and_application(
         if not url_ok:
             return EvaluationResult("REJECT", [url_reason])
 
-    for excluded in sorted(PERMANENT_EXCLUDED_EMPLOYERS, key=len, reverse=True):
+    for excluded in sorted(get_policy().permanent_excluded_employers, key=len, reverse=True):
         if _contains_phrase(norm_company, excluded):
             return EvaluationResult("REJECT", [f"Permanent employer exclusion matched: {excluded}"])
-    for stopped in sorted(IMMEDIATE_STOP_EMPLOYERS, key=len, reverse=True):
+    for stopped in sorted(get_policy().immediate_stop_employers, key=len, reverse=True):
         if _contains_phrase(norm_company, stopped):
             return EvaluationResult("REJECT", [f"Immediate-stop employer exclusion matched: {stopped}"])
     candidate_company = canonical_company_name(company_name)
@@ -964,12 +1033,18 @@ def _evaluate_job_and_application(
             if emp["is_permanently_excluded"]:
                 return EvaluationResult("REJECT", [f"Registered permanent employer exclusion matched: {emp['name']}"])
             return EvaluationResult("REJECT", [f"Registered immediate-stop employer exclusion matched: {emp['name']}"])
-    for stopped_company, stopped_role in IMMEDIATE_STOP_COMPANY_ROLES:
+    for stopped_company, stopped_role in get_policy().immediate_stop_company_roles:
         if _contains_phrase(norm_company, stopped_company) and _contains_phrase(norm_role, stopped_role):
             return EvaluationResult("REJECT", ["Immediate-stop company/role exclusion matched"])
-    if external_job_id and str(external_job_id).strip() in IMMEDIATE_STOP_ORACLE_IDS:
-        return EvaluationResult("REJECT", ["Immediate-stop external job identifier matched"])
-    for keyword in SKIP_ROLE_KEYWORDS:
+    # Oracle requisition IDs are only meaningful within Oracle Recruiting.
+    # Do not apply this deny-list to identifiers supplied by other ATS providers.
+    if (
+        external_job_id
+        and "oracle" in normalize_text(ats_platform)
+        and str(external_job_id).strip() in get_policy().immediate_stop_oracle_ids
+    ):
+        return EvaluationResult("REJECT", ["Immediate-stop Oracle requisition identifier matched"])
+    for keyword in get_policy().skip_role_keywords:
         if _contains_phrase(norm_role, keyword):
             return EvaluationResult("REJECT", [f"Excluded role keyword matched: {keyword}"])
     for pattern in HARD_EXCLUSION_PATTERNS:
@@ -983,7 +1058,8 @@ def _evaluate_job_and_application(
     cutoff = now_utc - timedelta(days=DEDUPE_DAYS)
     past = conn.execute(
         """SELECT a.id, a.status, a.created_at, a.submitted_at, e.name AS employer_name,
-                  e.normalized_name, j.normalized_title, j.external_job_id, j.job_url
+                  e.normalized_name, j.normalized_title, j.external_job_id, j.job_url,
+                  j.ats_platform
            FROM applications a JOIN employers e ON e.id=a.employer_id
            JOIN jobs j ON j.id=a.job_id"""
     ).fetchall()
@@ -991,8 +1067,6 @@ def _evaluate_job_and_application(
     for row in past:
         if row["status"] == "SKIPPED":
             continue
-        if external_job_id and row["external_job_id"] and str(row["external_job_id"]).strip() == str(external_job_id).strip():
-            return EvaluationResult("REJECT", [f"Duplicate external listing already recorded (application #{row['id']})"])
         if job_url and row["job_url"] and normalize_text(row["job_url"]) == normalize_text(job_url):
             return EvaluationResult("REJECT", [f"Duplicate listing URL already recorded (application #{row['id']})"])
         same_company = (
@@ -1001,6 +1075,15 @@ def _evaluate_job_and_application(
         )
         if not same_company:
             continue
+        # An unknown ATS on either side must not hide a duplicate at the same employer.
+        row_ats, listing_ats = normalize_text(row["ats_platform"] or ""), normalize_text(ats_platform or "")
+        same_ats = not row_ats or not listing_ats or row_ats == listing_ats
+        if (
+            external_job_id and row["external_job_id"]
+            and str(row["external_job_id"]).strip() == str(external_job_id).strip()
+            and same_ats
+        ):
+            return EvaluationResult("REJECT", [f"Duplicate external listing already recorded for this employer and ATS (application #{row['id']})"])
         if normalize_text(row["normalized_title"]) == norm_role:
             return EvaluationResult("REJECT", [f"Company/title duplicate is permanently blocked (application #{row['id']})"])
         if row["submitted_at"]:
@@ -1037,7 +1120,9 @@ def _evaluate_job_and_application(
             elif required_years_exp > candidate_years:
                 review_reasons.append("Posting requires more experience than the verified candidate profile states")
 
-    if not any(_contains_phrase(norm_role, family) for family in TARGET_JOB_FAMILIES):
+    if not get_policy().configured:
+        review_reasons.append("No private screening policy is configured; employer and role exclusions were not applied")
+    elif not any(_contains_phrase(norm_role, family) for family in get_policy().target_job_families):
         review_reasons.append("Role does not clearly match an approved target job family")
 
     sal_ok, expected_value, _never_inferred_current_salary, salary_reason = validate_salary(
@@ -1116,11 +1201,11 @@ def seed_initial_data(
             profile_path = Path(private_path).expanduser().resolve(strict=True)
             raw = json.loads(profile_path.read_text(encoding="utf-8"))
             upsert_candidate_profile(conn, raw)
-    for employer in sorted(PERMANENT_EXCLUDED_EMPLOYERS):
+    for employer in sorted(get_policy().permanent_excluded_employers):
         upsert_employer(conn, employer.title(), perm_excl=True, reason="Permanent exclusion list")
-    for employer in sorted(IMMEDIATE_STOP_EMPLOYERS):
+    for employer in sorted(get_policy().immediate_stop_employers):
         upsert_employer(conn, employer.title(), stop_list=True, reason="Immediate stop list")
-    for domain in sorted(BOUNCED_DOMAINS):
+    for domain in sorted(get_policy().bounced_domains):
         upsert_blocked_domain(conn, domain, "Known bounced domain")
     conn.commit()
     return conn

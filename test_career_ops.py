@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Regression tests for Career Operations validation, migrations and consent gates."""
 import hashlib
+import json
+import os
 import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 from zoneinfo import ZoneInfo
 
+import career_ops_engine as career
 from career_ops_engine import (
     DEDUPE_DAYS,
     MAX_DAILY_APPLICATIONS,
@@ -35,8 +39,23 @@ from career_ops_engine import (
 )
 
 
+# Fictional screening rules. Real ones live outside the repository.
+TEST_POLICY = {
+    "target_job_families": ["account manager", "business development", "b2b sales"],
+    "skip_role_keywords": ["client advisor"],
+    "permanent_excluded_employers": ["blocked systems", "möven hotels"],
+    "immediate_stop_employers": ["stopped group"],
+    "immediate_stop_company_roles": [["partial stop", "sales executive"]],
+    "immediate_stop_oracle_ids": ["1053"],
+    "bounced_domains": ["bounced.example"],
+    "prohibited_claim_patterns": [[r"\b55\+", "Unverified branch count"]],
+}
+
+
 class CareerOpsTestCase(unittest.TestCase):
     def setUp(self):
+        career.set_policy(career.parse_policy(TEST_POLICY))
+        self.addCleanup(career.set_policy, None)
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.db_path = self.root / "career.db"
@@ -194,7 +213,7 @@ class CareerOpsTestCase(unittest.TestCase):
 
     def test_email_validation_checks_syntax_generic_and_bounced_domains(self):
         self.assertTrue(validate_email_target("talent.lead@example.com")[0])
-        for address in ("info@example.com", "a@@example.com", "x..y@example.com", "hr@sub.mirnah.com", "not-an-email"):
+        for address in ("info@example.com", "a@@example.com", "x..y@example.com", "hr@sub.bounced.example", "not-an-email"):
             self.assertFalse(validate_email_target(address)[0], address)
         upsert_blocked_domain(self.conn, "Talent.Example.", "Previously bounced")
         self.conn.commit()
@@ -244,10 +263,10 @@ class CareerOpsTestCase(unittest.TestCase):
         self.assertEqual(self.evaluate(job_description="للنساء فقط").decision, "REJECT")
 
     def test_exclusion_matching_is_company_scoped_not_ats_scoped(self):
-        self.assertEqual(self.evaluate(company_name="Cisco Systems").decision, "REJECT")
+        self.assertEqual(self.evaluate(company_name="Blocked Systems International").decision, "REJECT")
         # A blocked employer name in the ATS vendor field is not an employer exclusion.
-        self.assertEqual(self.evaluate(ats_platform="Cisco ATS").decision, "PATH_A_AUTO")
-        self.assertEqual(self.evaluate(company_name="Foodics Group").decision, "REJECT")
+        self.assertEqual(self.evaluate(ats_platform="Blocked Systems ATS").decision, "PATH_A_AUTO")
+        self.assertEqual(self.evaluate(company_name="Stopped Group").decision, "REJECT")
 
     def test_same_company_role_is_permanently_blocked_even_after_60_days(self):
         self.add_application("Example Employer", "Key Account Manager", created_at="2020-01-01T00:00:00+00:00")
@@ -288,6 +307,56 @@ class CareerOpsTestCase(unittest.TestCase):
             )
         self.assertEqual(self.evaluate().decision, "PATH_B_REVIEW")
         self.assertEqual(count_submissions_on_riyadh_date(self.conn, day), MAX_DAILY_APPLICATIONS)
+
+    def test_confirmed_submission_counts_on_confirmation_day_not_reservation_day(self):
+        app_id = self.add_application("Next Day Employer", "Account Manager", status="PENDING_REVIEW")
+        day_one = datetime(2026, 12, 9, 20, 30, tzinfo=timezone.utc)  # 23:30 Riyadh
+        day_two = datetime(2026, 12, 9, 21, 30, tzinfo=timezone.utc)  # 00:30 Riyadh next day
+        ok, message = reserve_submission_slot(
+            self.conn, app_id, "next-day-confirm-01", user_approved=True, now=day_one
+        )
+        self.assertTrue(ok, message)
+        ok, message = record_submission_confirmation(
+            self.conn, "next-day-confirm-01", "external confirmation", now=day_two
+        )
+        self.assertTrue(ok, message)
+        self.assertEqual(count_submissions_on_riyadh_date(self.conn, day_one.astimezone(ZoneInfo("Asia/Riyadh")).date()), 0)
+        self.assertEqual(count_submissions_on_riyadh_date(self.conn, day_two.astimezone(ZoneInfo("Asia/Riyadh")).date()), 1)
+
+    def test_already_submitted_legacy_application_cannot_be_reserved_again(self):
+        app_id = self.add_application(
+            "Legacy Submitted Employer", "Account Manager",
+            status="SUBMITTED", submitted_at="2026-12-09T12:00:00+00:00",
+        )
+        ok, message = reserve_submission_slot(
+            self.conn, app_id, "legacy-submitted-01", user_approved=True
+        )
+        self.assertFalse(ok)
+        self.assertIn("already has a recorded submission", message)
+
+    def test_oracle_denylist_is_scoped_to_oracle_recruiting(self):
+        allowed = self.evaluate(external_job_id="1053", ats_platform="Workday")
+        blocked = self.evaluate(external_job_id="1053", ats_platform="Oracle Recruiting")
+        self.assertEqual(allowed.decision, "PATH_A_AUTO")
+        self.assertEqual(blocked.decision, "REJECT")
+
+    def test_external_job_ids_are_scoped_to_employer_and_ats(self):
+        self.add_application(
+            "Different Employer", "Key Account Manager",
+            external_id="shared-req-17",
+        )
+        different_employer = self.evaluate(
+            external_job_id="shared-req-17", ats_platform="ATS"
+        )
+        self.assertEqual(different_employer.decision, "PATH_A_AUTO")
+        self.add_application(
+            "Example Employer", "Business Development Manager",
+            external_id="same-employer-req-18",
+        )
+        same_employer_same_ats = self.evaluate(
+            external_job_id="same-employer-req-18", ats_platform="ATS"
+        )
+        self.assertEqual(same_employer_same_ats.decision, "REJECT")
 
     def test_submission_reservation_requires_approval_and_is_idempotent(self):
         application_id = self.add_application("Approval Employer", "Account Manager", status="PENDING_REVIEW")
@@ -363,15 +432,35 @@ class CareerOpsTestCase(unittest.TestCase):
         self.assertGreaterEqual(len(errors), 2)
         self.assertTrue(lint_text_for_submission("Managed a verified portfolio.")[0])
 
-    def test_accor_subbrands_and_retail_client_advisor_are_rejected(self):
-        ibis_res = self.evaluate(company_name="IBIS BUDGET", role_title="Sales Executive")
-        self.assertEqual(ibis_res.decision, "REJECT")
-        movenpick_res = self.evaluate(company_name="Mövenpick Hotel Riyadh", role_title="B2B Sales Executive")
-        self.assertEqual(movenpick_res.decision, "REJECT")
-        swissotel_res = self.evaluate(company_name="Swissôtel Makkah", role_title="Key Account Manager")
-        self.assertEqual(swissotel_res.decision, "REJECT")
-        advisor_res = self.evaluate(company_name="KAZMEH", role_title="Client Advisor")
-        self.assertEqual(advisor_res.decision, "REJECT")
+    def test_policy_matches_employers_roles_and_company_role_pairs(self):
+        self.assertEqual(self.evaluate(company_name="Möven Hotels Riyadh").decision, "REJECT")
+        self.assertEqual(self.evaluate(role_title="Client Advisor").decision, "REJECT")
+        self.assertEqual(self.evaluate(company_name="Partial Stop", role_title="B2B Sales Executive").decision, "REJECT")
+        self.assertNotEqual(self.evaluate(company_name="Partial Stop").decision, "REJECT")
+
+    def test_missing_policy_never_grants_path_a(self):
+        career.set_policy(career.ScreeningPolicy())
+        result = self.evaluate()
+        self.assertEqual(result.decision, "PATH_B_REVIEW")
+        self.assertTrue(any("screening policy" in reason for reason in result.reasons))
+
+    def test_policy_rejects_typos_and_bad_shapes(self):
+        for raw in (
+            [], {"permanent_excluded_employer": ["x"]}, {"bounced_domains": "x.example"},
+            {"skip_role_keywords": [""]}, {"immediate_stop_company_roles": [["one"]]},
+            {"prohibited_claim_patterns": [["(", "bad pattern"]]},
+        ):
+            with self.assertRaises(ValueError, msg=repr(raw)):
+                career.parse_policy(raw)
+
+    def test_policy_is_loaded_from_private_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "policy.json"
+            path.write_text(json.dumps(TEST_POLICY), encoding="utf-8")
+            career.set_policy(None)
+            with mock.patch.dict(os.environ, {"CAREER_OPS_POLICY_PATH": str(path)}):
+                self.assertEqual(career.get_policy().immediate_stop_oracle_ids, ("1053",))
+                self.assertEqual(self.evaluate(company_name="Stopped Group").decision, "REJECT")
 
     def test_db_registered_stop_list_and_permanent_exclusions_are_enforced(self):
         upsert_employer(self.conn, "Dynamic Stop Corp LLC", stop_list=True, reason="Added to stop list")

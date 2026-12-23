@@ -8,6 +8,8 @@ from chimera_job_pipeline import BatchConflictError, ingest_and_triage_jobs
 
 class ChimeraJobPipelineTests(unittest.TestCase):
     def setUp(self):
+        career.set_policy(career.parse_policy({"permanent_excluded_employers": ["excluded employer"]}))
+        self.addCleanup(career.set_policy, None)
         self.temp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.temp.name) / "career.sqlite"
 
@@ -25,7 +27,7 @@ class ChimeraJobPipelineTests(unittest.TestCase):
                 "job_description": "B2B account management",
             },
             {
-                "company_name": "Datadog",
+                "company_name": "Excluded Employer",
                 "role_title": "Account Manager",
                 "location": "Riyadh, Saudi Arabia",
                 "job_url": "https://jobs.example.com/openings/rejected",

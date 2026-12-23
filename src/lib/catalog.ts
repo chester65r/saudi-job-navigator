@@ -18,14 +18,14 @@ export type AppStatus =
 
 export type LetterLang = "bilingual" | "ar" | "en";
 
-export const statuses: { key: AppStatus; label: string }[] = [
+export const statuses = [
   { key: "opened", label: "Opened" },
   { key: "applied", label: "Applied" },
   { key: "contacted", label: "Contacted" },
   { key: "interview", label: "Interview" },
   { key: "offer", label: "Offer" },
   { key: "rejected", label: "Closed" },
-];
+] as const satisfies readonly { key: AppStatus; label: string }[];
 
 export const cities: City[] = [
   { id: "all", name: "All Saudi Arabia" },
