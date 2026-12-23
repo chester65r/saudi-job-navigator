@@ -260,8 +260,9 @@ if (typeof window === "undefined" && databaseMissing) {
   console.error(`[db] ${MISSING_DATABASE_MESSAGE}`);
 } else if (typeof window === "undefined" && dbSource === "pglite") {
   globalBoot.__pgBootstrapPromise__ ??= ensureDbReady().catch((err) => {
+    // Nobody awaits this promise, so rethrowing would be an unhandled rejection
+    // and stop the whole server. The next query retries and reports the error.
     globalBoot.__pgBootstrapPromise__ = undefined;
     console.error("[db] PGLite bootstrap failed:", err);
-    throw err;
   });
 }
