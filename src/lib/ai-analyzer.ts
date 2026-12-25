@@ -1,5 +1,6 @@
 import { UNTRUSTED_DATA_RULE, untrustedData } from "./prompt-safety.ts";
 import { readJsonLimited } from "./json-http.ts";
+import { callAiGateway } from "./ai-gateway.ts";
 
 export type AiProvider = "gemini" | "xai" | "local";
 
@@ -197,6 +198,11 @@ async function callLlmJson(
   fetchImpl: typeof fetch,
   env: Record<string, string | undefined>,
 ): Promise<{ provider: "gemini" | "xai"; data: Record<string, unknown> } | null> {
+  const gatewayText = await callAiGateway(prompt, 700, { env, fetchImpl, timeoutMs: 12000 });
+  const gatewayData = gatewayText ? extractJsonObject(gatewayText) : null;
+  // The gateway request also uses a Gemini model.
+  if (gatewayData) return { provider: "gemini", data: gatewayData };
+
   const geminiKey = env.GEMINI_API_KEY?.trim();
   if (geminiKey) {
     const controller = new AbortController();

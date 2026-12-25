@@ -1,5 +1,6 @@
 import { applicationPrompt, queuePrompt } from "@/lib/assist-prompts";
 import { createServerFn } from "@tanstack/react-start";
+import { callAiGateway, hasAiProvider } from "./ai-gateway.ts";
 import { authMiddleware } from "./auth/middleware.ts";
 import { readJsonLimited } from "./json-http.ts";
 import { isAllowedJobBoardUrl, safeExternalUrl } from "./url-utils.ts";
@@ -15,6 +16,9 @@ function clip(value: unknown, max: number) {
 }
 
 async function callAssistLlm(prompt: string, maxTokens: number): Promise<string | null> {
+  const gatewayText = await callAiGateway(prompt, maxTokens, { env: process.env, timeoutMs: 20_000 });
+  if (gatewayText) return gatewayText;
+
   async function requestJson(
     url: string,
     headers: Record<string, string>,
@@ -99,7 +103,7 @@ export const prepareApplication = createServerFn({ method: "POST" })
   )
   .handler(async ({ context, data }): Promise<{ ok: true; pack: AssistPack } | { ok: false; error: string }> => {
     if (!data.role) return { ok: false, error: "Add a role first" };
-    if (!process.env.GEMINI_API_KEY?.trim() && !process.env.XAI_API_KEY?.trim()) {
+    if (!hasAiProvider(process.env)) {
       return { ok: false, error: "Assist is unavailable" };
     }
     const { allowServiceRequest } = await import("./service-rate-limit");
@@ -169,7 +173,7 @@ export const prepareQueue = createServerFn({ method: "POST" })
   )
   .handler(async ({ context, data }): Promise<{ ok: true; packs: QueuePack[]; ask: string[] } | { ok: false; error: string }> => {
     if (!data.jobs.length) return { ok: false, error: "Update ads first" };
-    if (!process.env.GEMINI_API_KEY?.trim() && !process.env.XAI_API_KEY?.trim()) {
+    if (!hasAiProvider(process.env)) {
       return { ok: false, error: "Assist is unavailable" };
     }
     const { allowServiceRequest } = await import("./service-rate-limit");
