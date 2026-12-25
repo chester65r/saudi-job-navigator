@@ -59,6 +59,13 @@ describe("callAiGateway", () => {
     assert.equal(await callAiGateway("Draft it", 700, { env, fetchImpl, timeoutMs: 1000 }), null);
   });
 
+  it("returns null when the reply is cut off or is not JSON, so the next provider is tried", async () => {
+    for (const content of ['{"letter":"Dear hiring', "Sorry, I cannot help.", '{"letter":"Hi"} {oops}']) {
+      const { fetchImpl } = gatewayReplies(200, { choices: [{ message: { content } }] });
+      assert.equal(await callAiGateway("Draft it", 700, { env, fetchImpl, timeoutMs: 1000 }), null);
+    }
+  });
+
   it("gives up after the timeout", async () => {
     const fetchImpl = ((_url: unknown, init?: RequestInit) =>
       new Promise((_resolve, reject) => {

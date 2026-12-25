@@ -11,9 +11,21 @@ export function hasAiProvider(env: Env): boolean {
   return [env.AI_GATEWAY_API_KEY, env.GEMINI_API_KEY, env.XAI_API_KEY].some((key) => key?.trim());
 }
 
+function holdsJsonObject(text: string): boolean {
+  const match = text.match(/\{[\s\S]*\}/);
+  if (!match) return false;
+  try {
+    JSON.parse(match[0]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Ask Vercel AI Gateway for one text reply. Returns null when no key is set or
- * the request fails, so callers can fall through to their next provider.
+ * Ask Vercel AI Gateway for one reply that contains a JSON object. Returns null
+ * when no key is set, the request fails, or the JSON is missing or cut off, so
+ * callers can fall through to their next provider.
  */
 export async function callAiGateway(
   prompt: string,
@@ -48,7 +60,7 @@ export async function callAiGateway(
       choices?: Array<{ message?: { content?: unknown } }>;
     } | null;
     const content = body?.choices?.[0]?.message?.content;
-    return typeof content === "string" && content ? content : null;
+    return typeof content === "string" && holdsJsonObject(content) ? content : null;
   } catch {
     return null;
   } finally {
