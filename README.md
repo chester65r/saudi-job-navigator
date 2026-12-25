@@ -64,7 +64,7 @@ Do not commit a keystore or its passwords. Without release signing values, the r
 
 - **Frontend & Server:** React 19, TanStack Start, Vite, Tailwind CSS (`src/components/dawam-app.tsx`).
 - **Database & Auth:** PostgreSQL (via `DATABASE_URL`) or embedded PGlite in local dev, with Better Auth (`src/lib/auth/server.ts`, supporting Grok broker OAuth or standalone `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`) and migrations in `migrations/`.
-- **Internal AI Analysis:** `src/lib/ai-analyzer.ts` and `src/lib/assist.ts` support Google Gemini (`GEMINI_API_KEY`), xAI (`XAI_API_KEY`), and deterministic local job/pipeline analysis when no external key is set.
+- **Internal AI Analysis:** `src/lib/ai-analyzer.ts` and `src/lib/assist.ts` try Vercel AI Gateway (`AI_GATEWAY_API_KEY`, `google/gemini-2.5-flash`), then Google Gemini (`GEMINI_API_KEY`), then xAI (`XAI_API_KEY`). Without a key, job/pipeline analysis is deterministic and local, and drafting is unavailable. Live job search (`src/lib/live-jobs.ts`) still needs `XAI_API_KEY`.
 - **Career-Ops Integration:** `src/lib/chimera-client.ts` connects the web UI to `chimera_api.py` (`CHIMERA_API_URL`, `CHIMERA_API_TOKEN`) and persists applications/evaluations via `src/lib/career-server.ts`.
 - **Commands:** Node.js 24.12+ is required. Run `npm run dev`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, or build standalone via `Dockerfile`.
 

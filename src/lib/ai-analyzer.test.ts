@@ -101,6 +101,33 @@ describe("ai-analyzer", () => {
     assert.equal(result.healthScore, 76);
   });
 
+  it("uses AI Gateway before a direct key when both are configured", async () => {
+    const seenUrls: string[] = [];
+    const mockFetch = (async (url: string | URL | Request) => {
+      seenUrls.push(String(url));
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify({ fitScore: 81, summary: "Good match." }) } }],
+      });
+    }) as unknown as typeof fetch;
+
+    const result = await analyzeJob({ role: "Key Account Manager" }, mockFetch, {
+      AI_GATEWAY_API_KEY: "test-gateway-key",
+      GEMINI_API_KEY: "test-gemini-key",
+    });
+
+    assert.deepEqual(seenUrls, ["https://ai-gateway.vercel.sh/v1/chat/completions"]);
+    assert.equal(result.provider, "gemini");
+    assert.equal(result.fitScore, 81);
+  });
+
+  it("falls back to local analysis when AI Gateway refuses the request", async () => {
+    const mockFetch = (async () => new Response("{}", { status: 402 })) as unknown as typeof fetch;
+    const result = await analyzeJob({ role: "Key Account Manager" }, mockFetch, {
+      AI_GATEWAY_API_KEY: "test-gateway-key",
+    });
+    assert.equal(result.provider, "local");
+  });
+
   it("flags empty pipeline and missing CV locally", () => {
     const empty = analyzePipelineLocally({ applications: [] });
     assert.equal(empty.provider, "local");
